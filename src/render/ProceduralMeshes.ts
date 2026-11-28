@@ -371,7 +371,7 @@ export function createSolarStarMaterial(hexColor: string): THREE.ShaderMaterial 
       void main() {
         vec3 p = normalize(vPos) * 3.6 + vec3(uTime * 0.16, -uTime * 0.11, uTime * 0.09);
         float gran = fbm(p);
-        float fresnel = pow(1.0 - max(0.0, dot(normalize(vNormal), normalize(vViewDir))), 2.2);
+        float fresnel = pow(max(0.0001, 1.0 - clamp(dot(normalize(vNormal), normalize(vViewDir)), 0.0, 1.0)), 2.2);
         vec3 col = mix(uDeepColor, uBaseColor, smoothstep(0.22, 0.65, gran));
         col = mix(col, uHotColor, smoothstep(0.62, 0.92, gran));
         col += uHotColor * fresnel * 0.95;
@@ -413,7 +413,7 @@ export function createFresnelShieldMaterial(hexColor = 0x4fd1d9): THREE.ShaderMa
       varying vec3 vViewDir;
       varying vec3 vLocal;
       void main() {
-        float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.4);
+        float fres = pow(max(0.0001, 1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewDir))), 0.0, 1.0)), 2.4);
         float scan = 0.78 + 0.22 * sin(vLocal.y * 18.0 - uTime * 3.2);
         float ripple = 0.5 + 0.5 * sin(length(vLocal.xz) * 14.0 - uTime * 18.0);
         float flash = uHitFlash * (0.45 + 0.55 * ripple);
@@ -499,7 +499,7 @@ export function buildSpaceEnvironment(scene: THREE.Scene, starCount = 3200): THR
   }
 
   // Dramatic shadow-casting solar key light + cool cyan rim light + ambient fill
-  const hemi = new THREE.HemisphereLight(0x88bcd6, 0x101722, 0.72);
+  const hemi = new THREE.HemisphereLight(0x98cce6, 0x1b2738, 0.96);
   scene.add(hemi);
 
   const keyLight = new THREE.DirectionalLight(0xffe1b0, 2.8);
@@ -516,11 +516,11 @@ export function buildSpaceEnvironment(scene: THREE.Scene, starCount = 3200): THR
   keyLight.shadow.bias = -0.0005;
   scene.add(keyLight);
 
-  const rimLight = new THREE.DirectionalLight(0x4fc8dc, 1.65);
+  const rimLight = new THREE.DirectionalLight(0x5ad4e8, 1.85);
   rimLight.position.set(-38, 18, -30);
   scene.add(rimLight);
 
-  const underLight = new THREE.DirectionalLight(0x2c4763, 0.6);
+  const underLight = new THREE.DirectionalLight(0x3a5b7c, 0.85);
   underLight.position.set(0, -28, 14);
   scene.add(underLight);
 
@@ -533,15 +533,15 @@ function createPbrMaterialSet(accentHex: string, damaged = false, isGhost = fals
   const accent = new THREE.Color(accentHex);
 
   const armor = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(isGhost ? '#455970' : '#aebbc9').lerp(accent, 0.14),
+    color: new THREE.Color(isGhost ? '#4d6580' : '#becbd9').lerp(accent, 0.16),
     map: tex.platingColor,
     bumpMap: tex.platingBump,
     bumpScale: 0.055,
-    metalness: 0.86,
-    roughness: 0.3,
+    metalness: 0.78,
+    roughness: 0.34,
     clearcoat: 0.28,
     clearcoatRoughness: 0.35,
-    envMapIntensity: 1.55,
+    envMapIntensity: 1.65,
     transparent: isGhost,
     opacity: isGhost ? 0.78 : 1.0,
   });

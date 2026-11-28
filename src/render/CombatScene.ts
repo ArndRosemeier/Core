@@ -239,7 +239,8 @@ function createShockwaveShaderMaterial(hexColor: number, ringWidth = 0.22): THRE
         float shimmer = 0.86 + 0.14 * sin(ang * 12.0) * sin(ang * 7.0 + 1.3);
         float outerEdge = 1.0 - smoothstep(0.86, 1.0, r);
         float innerTail = smoothstep(max(0.0, 0.86 - uWidth), 0.88, r);
-        float hotRim = exp(-pow((r - 0.87) * 26.0, 2.0));
+        float rimDist = (r - 0.87) * 26.0;
+        float hotRim = exp(-(rimDist * rimDist));
         float intensity = (innerTail * innerTail * outerEdge * 0.65 + hotRim * outerEdge * 0.95) * shimmer;
         vec3 col = mix(uColor, vec3(1.0, 0.97, 0.9), hotRim * 0.65);
         gl_FragColor = vec4(col, clamp(intensity * uOpacity, 0.0, 1.0));
@@ -550,21 +551,27 @@ export class CombatScene {
         // Launch curved sweeping maneuver arc whenever hex position changed!
         const distSq = vis.targetPos.distanceToSquared(desiredPos);
         if (distSq > 0.02) {
-          const dist = Math.sqrt(distSq);
           vis.startPos.copy(vis.curPos);
           vis.targetPos.copy(desiredPos);
+          const moveDist = Math.max(0.1, vis.startPos.distanceTo(vis.targetPos));
 
           // Construct a curved Bezier control point pulled forward along current heading so the ship arcs & banks gracefully!
           const fwd = new THREE.Vector3(Math.sin(vis.curYaw), 0, Math.cos(vis.curYaw));
           const mid = new THREE.Vector3().addVectors(vis.startPos, vis.targetPos).multiplyScalar(0.5);
-          const perp = new THREE.Vector3(-(vis.targetPos.z - vis.startPos.z), 0, vis.targetPos.x - vis.startPos.x).normalize();
+          const perp = new THREE.Vector3(-(vis.targetPos.z - vis.startPos.z), 0, vis.targetPos.x - vis.startPos.x);
+          if (perp.lengthSq() > 1e-6) {
+            perp.normalize();
+          } else {
+            perp.set(Math.cos(vis.curYaw), 0, -Math.sin(vis.curYaw));
+          }
           const sideSign = fwd.dot(perp) >= 0 ? 1 : -1;
-          const curveMag = unit.kind === 'ark' ? Math.min(0.85, dist * 0.16) : Math.min(2.1, dist * 0.34);
+          const curveMag = unit.kind === 'ark' ? Math.min(0.85, moveDist * 0.16) : Math.min(2.1, moveDist * 0.34);
           vis.ctrlPos.copy(mid).addScaledVector(perp, sideSign * curveMag);
           vis.ctrlPos.y = baseY + (unit.kind === 'ship' ? 0.22 : 0);
 
           vis.moveT = 0;
-          vis.moveDuration = unit.kind === 'ark' ? 0.92 : unit.kind === 'mine' ? 0.52 : Math.min(0.82, 0.48 + dist * 0.065);
+          vis.moveDuration =
+            unit.kind === 'ark' ? 0.92 : unit.kind === 'mine' ? 0.52 : Math.min(0.82, 0.48 + moveDist * 0.065);
           movingUnitIds.add(unit.uid);
         } else {
           const expectedYaw = facingToYaw(unit.facing);
@@ -609,9 +616,10 @@ export class CombatScene {
       combat.recentEvents = [];
     }
 
-    // Mark destroyed/retreated units without an explicit destroy event (e.g. ECM-cleared mines)
+    // Mark destroyed/retreated units without an explicit or pending destroy event (e.g. ECM-cleared mines)
     for (const [uid, vis] of this.unitVisuals.entries()) {
-      if (!aliveIds.has(uid) && !vis.dying && !destroyedByEvent.has(uid)) {
+      const hasPendingDestroy = this.pendingEvents.some((p) => p.ev.type === 'destroy' && p.ev.actorUid === uid);
+      if (!aliveIds.has(uid) && !vis.dying && !destroyedByEvent.has(uid) && !hasPendingDestroy) {
         vis.dying = true;
         vis.deathAge = 0;
       }
@@ -689,6 +697,7 @@ export class CombatScene {
         onHit();
       } else {
         // Rapid-fire 3-bolt plasma salvo from twin bow cannons!
+        const combatId = this.currentCombatId;
         const right = new THREE.Vector3(-shotDir.z, 0, shotDir.x);
         for (let b = 0; b < 3; b++) {
           const lateral = (b % 2 === 0 ? 1 : -1) * 0.22;
@@ -696,7 +705,7 @@ export class CombatScene {
           const bEnd = impactPos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.35, (Math.random() - 0.5) * 0.25, (Math.random() - 0.5) * 0.35));
           const boltDelay = b * 0.055;
           window.setTimeout(() => {
-            if (this.currentCombatId) {
+            if (this.currentCombatId === combatId && combatId !== null) {
               this.spawnTravelingProjectile(bStart, bEnd, 0x62f4ff, 0.16, false, b === 1 ? onHit : () => {
                 this.spawnSparkStreaks(bEnd, incomingNormal, ev.shieldHit ? 0x62f2ff : 0xffbd66, 10, 5.2, 0.35);
               });
@@ -821,7 +830,9 @@ export class CombatScene {
     onArrive: () => void
   ): void {
     const tex = getHullTextures();
-    const dir = new THREE.Vector3().subVectors(end, start).normalize();
+    const dir = new THREE.Vector3().subVectors(end, start);
+    if (dir.lengthSq() > 1e-6) dir.normalize();
+    else dir.set(0, 0, 1);
     const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
 
     const group = new THREE.Group();
@@ -883,7 +894,10 @@ export class CombatScene {
     const group = new THREE.Group();
     group.position.copy(pos);
 
-    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), normalDir.clone().normalize());
+    const norm = normalDir.clone();
+    if (norm.lengthSq() > 1e-6) norm.normalize();
+    else norm.set(0, 0, 1);
+    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), norm);
     group.quaternion.copy(quat);
 
     // Curved impact shell cap facing incoming beam
@@ -1265,11 +1279,14 @@ export class CombatScene {
         continue;
       }
 
+      vis.root.visible = true;
       const isMoving = vis.moveT < 1;
 
       if (isMoving) {
-        vis.moveT = Math.min(1, vis.moveT + safeDt / vis.moveDuration);
-        const ease = vis.moveT < 0.5 ? 4 * vis.moveT * vis.moveT * vis.moveT : 1 - Math.pow(-2 * vis.moveT + 2, 3) / 2;
+        const dur = Math.max(0.1, vis.moveDuration);
+        vis.moveT = Math.min(1, vis.moveT + safeDt / dur);
+        const ease =
+          vis.moveT < 0.5 ? 4 * vis.moveT * vis.moveT * vis.moveT : 1 - Math.pow(Math.max(0, -2 * vis.moveT + 2), 3) / 2;
         evalQuadBezier(vis.curPos, vis.startPos, vis.ctrlPos, vis.targetPos, ease);
 
         // Continuously align ship nose tangent to the curved flight arc!
@@ -1288,7 +1305,7 @@ export class CombatScene {
               vis.curPos.y,
               vis.curPos.z - Math.cos(vis.curYaw) * vis.sternOffset
             );
-            this.spawnIonTrail(sternPos, vis.factionHex, 0.52);
+            this.spawnIonTrail(sternPos, vis.factionHex, 0.48);
           }
         }
       }
@@ -1307,12 +1324,12 @@ export class CombatScene {
 
       // Dynamic thruster plume surge when maneuvering!
       if (vis.thrusterCone && vis.thrusterGlow) {
-        const surge = isMoving ? 1.55 + Math.sin(vis.moveT * Math.PI) * 1.45 : 0.72 + Math.sin(elapsed * 9.0 + vis.bobPhase) * 0.16;
-        vis.thrusterCone.scale.set(isMoving ? 1.25 : 0.85, isMoving ? 1.25 : 0.85, surge);
-        (vis.thrusterCone.material as THREE.MeshBasicMaterial).opacity = isMoving ? 0.92 : 0.45;
-        const gs = isMoving ? 1.15 : 0.62;
+        const surge = isMoving ? 1.25 + Math.sin(vis.moveT * Math.PI) * 0.95 : 0.68 + Math.sin(elapsed * 9.0 + vis.bobPhase) * 0.14;
+        vis.thrusterCone.scale.set(isMoving ? 1.08 : 0.82, isMoving ? 1.08 : 0.82, surge);
+        (vis.thrusterCone.material as THREE.MeshBasicMaterial).opacity = isMoving ? 0.86 : 0.44;
+        const gs = isMoving ? 1.0 : 0.58;
         vis.thrusterGlow.scale.set(gs, gs, 1);
-        (vis.thrusterGlow.material as THREE.SpriteMaterial).opacity = isMoving ? 0.9 : 0.48;
+        (vis.thrusterGlow.material as THREE.SpriteMaterial).opacity = isMoving ? 0.84 : 0.45;
       }
 
       // Living zero-G micro-hover & figure-8 patrol drift so idle ships feel weightless & alive!
@@ -1328,7 +1345,7 @@ export class CombatScene {
         vis.hitShake *= Math.max(0, 1 - safeDt * 6.5);
       }
 
-      vis.root.position.set(vis.curPos.x + driftX + sx, vis.curPos.y - vis.baseY + vis.baseY + hoverY, vis.curPos.z + driftZ + sz);
+      vis.root.position.set(vis.curPos.x + driftX + sx, vis.curPos.y + hoverY, vis.curPos.z + driftZ + sz);
       if (vis.kind === 'mine') {
         vis.root.rotation.y = elapsed * 1.65 + vis.bobPhase;
       } else {
@@ -1386,30 +1403,31 @@ export class CombatScene {
         continue;
       }
 
+      const remT = Math.max(0, 1 - t);
+
       if (fx.kind === 'trail') {
-        const fade = 1 - t;
         const s = fx.startScale * (1 + t * 0.45);
         fx.sprite.scale.set(s, s * (fx.duration < 0.2 ? 0.6 : 1), 1);
-        (fx.sprite.material as THREE.SpriteMaterial).opacity = fade * fade * 0.72;
+        (fx.sprite.material as THREE.SpriteMaterial).opacity = remT * remT * 0.72;
       } else if (fx.kind === 'beam') {
-        const fade = Math.pow(1 - t, 1.45);
+        const fade = Math.pow(remT, 1.45);
         fx.group.traverse((c) => {
           const m = (c as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
           if (m) m.opacity = fade * 0.95;
         });
       } else if (fx.kind === 'ring') {
-        const ease = 1 - Math.pow(1 - t, 3);
+        const ease = 1 - Math.pow(remT, 3);
         const s = 0.4 + ease * fx.maxScale;
         fx.mesh.scale.set(s, s, 1);
-        (fx.mesh.material as THREE.ShaderMaterial).uniforms.uOpacity.value = Math.pow(1 - t, 1.35) * 0.85;
+        (fx.mesh.material as THREE.ShaderMaterial).uniforms.uOpacity.value = Math.pow(remT, 1.35) * 0.85;
       } else if (fx.kind === 'shield_impact') {
-        const ease = 1 - Math.pow(1 - t, 2.5);
+        const ease = 1 - Math.pow(remT, 2.5);
         const s = 0.7 + ease * 1.15;
         fx.dome.scale.setScalar(s);
-        (fx.dome.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.75;
+        (fx.dome.material as THREE.MeshBasicMaterial).opacity = remT * 0.75;
         const rs = 0.5 + ease * 1.55;
         fx.ring.scale.set(rs, rs, 1);
-        (fx.ring.material as THREE.ShaderMaterial).uniforms.uOpacity.value = Math.pow(1 - t, 1.35) * 0.92;
+        (fx.ring.material as THREE.ShaderMaterial).uniforms.uOpacity.value = Math.pow(remT, 1.35) * 0.92;
         const fs = Math.max(0.01, 1 - t * 2.4);
         fx.flare.scale.set(1.9 * fs, 0.95 * fs, 1);
         (fx.flare.material as THREE.SpriteMaterial).opacity = Math.max(0, 1 - t * 2.6);
@@ -1437,7 +1455,7 @@ export class CombatScene {
           arr[i6 + 5] = fx.heads[i3 + 2] - fx.velocities[i3 + 2] * fx.tailScale;
         }
         attr.needsUpdate = true;
-        (fx.lines.material as THREE.LineBasicMaterial).opacity = Math.pow(1 - t, 1.25);
+        (fx.lines.material as THREE.LineBasicMaterial).opacity = Math.pow(remT, 1.25);
       } else if (fx.kind === 'explosion') {
         // 1. Dynamic pooled PointLight bright spike & crisp decay
         const pooled = this.flashLights[fx.lightIndex];
@@ -1447,7 +1465,9 @@ export class CombatScene {
 
         // 2. Tight Anamorphic Optical Starburst Core Flash (brief crisp snap in first 16%)
         const flareT = Math.min(1, t / 0.16);
-        const flareEnv = flareT < 0.25 ? flareT / 0.25 : Math.pow(1 - (flareT - 0.25) / 0.75, 2.0);
+        const flareRem = Math.max(0, 1 - (flareT - 0.25) / 0.75);
+        const flareEnv = flareT < 0.25 ? flareT / 0.25 : flareRem * flareRem;
+        fx.flare.visible = flareEnv > 0.002;
         fx.flare.scale.set(
           fx.maxFlareScale * (0.4 + 0.85 * flareEnv),
           fx.maxFlareScale * 0.45 * (0.4 + 0.85 * flareEnv),
@@ -1457,45 +1477,51 @@ export class CombatScene {
 
         // 3. Soft Feathered GLSL Mach Shockwaves (crisp leading edge, smooth feathered falloff!)
         const ringT = Math.min(1, t * 1.45);
-        const ringEase = 1 - Math.pow(1 - ringT, 3);
+        const ringRem = Math.max(0, 1 - ringT);
+        const ringEase = 1 - Math.pow(ringRem, 3);
         const rs = 0.45 + ringEase * fx.maxRingScale;
         fx.shockRing.scale.set(rs, rs, 1);
-        (fx.shockRing.material as THREE.ShaderMaterial).uniforms.uOpacity.value = Math.max(0, Math.pow(1 - ringT, 1.35) * 0.82);
+        (fx.shockRing.material as THREE.ShaderMaterial).uniforms.uOpacity.value = Math.pow(ringRem, 1.35) * 0.82;
 
         const innerT = Math.min(1, t * 2.15);
-        const innerS = 0.35 + (1 - Math.pow(1 - innerT, 2.5)) * fx.maxRingScale * 0.65;
+        const innerRem = Math.max(0, 1 - innerT);
+        const innerS = 0.35 + (1 - Math.pow(innerRem, 2.5)) * fx.maxRingScale * 0.65;
         fx.innerRing.scale.set(innerS, innerS, 1);
-        (fx.innerRing.material as THREE.ShaderMaterial).uniforms.uOpacity.value = Math.max(0, Math.pow(1 - innerT, 1.5) * 0.68);
+        (fx.innerRing.material as THREE.ShaderMaterial).uniforms.uOpacity.value = Math.pow(innerRem, 1.5) * 0.68;
 
         // 4. Turbulent Volcanic Fireball Plumes & Deep Charcoal Smoke Clouds
         const puffDrag = Math.pow(0.24, safeDt);
         for (const p of fx.puffs) {
+          const mat = p.sprite.material as THREE.SpriteMaterial;
           const pAge = fx.age - p.delay;
-          if (pAge <= 0) {
-            (p.sprite.material as THREE.SpriteMaterial).opacity = 0;
+          if (pAge <= 0 || pAge >= p.life) {
+            p.sprite.visible = false;
+            mat.opacity = 0;
             continue;
           }
-          const pt = Math.min(1, pAge / p.life);
+          p.sprite.visible = true;
+          const pt = THREE.MathUtils.clamp(pAge / p.life, 0, 1);
           p.sprite.position.addScaledVector(p.vel, safeDt);
           p.vel.multiplyScalar(puffDrag);
 
-          const mat = p.sprite.material as THREE.SpriteMaterial;
           mat.rotation += p.rotSpeed * safeDt;
 
-          const easeOut = 1 - Math.pow(1 - pt, 2.2);
+          const easeOut = 1 - Math.pow(Math.max(0, 1 - pt), 2.2);
           const sc = THREE.MathUtils.lerp(p.startScale, p.endScale, easeOut);
           p.sprite.scale.set(sc, sc, 1);
 
           if (p.isSmoke) {
-            const smokeAlpha = pt < 0.18 ? (pt / 0.18) * 0.8 : Math.pow(1 - (pt - 0.18) / 0.82, 1.3) * 0.8;
+            const smokeTail = Math.max(0, 1 - (pt - 0.18) / 0.82);
+            const smokeAlpha = pt < 0.18 ? (pt / 0.18) * 0.8 : Math.pow(smokeTail, 1.3) * 0.8;
             mat.opacity = smokeAlpha;
           } else {
-            const fireAlpha = pt < 0.12 ? pt / 0.12 : Math.pow(1 - (pt - 0.12) / 0.88, 1.45);
+            const fireTail = Math.max(0, 1 - (pt - 0.12) / 0.88);
+            const fireAlpha = pt < 0.12 ? pt / 0.12 : Math.pow(fireTail, 1.45);
             mat.opacity = fireAlpha * 0.92;
             if (pt < 0.22) {
               mat.color.copy(p.hotColor).lerp(p.midColor, pt / 0.22);
             } else {
-              mat.color.copy(p.midColor).lerp(p.coolColor, (pt - 0.22) / 0.78);
+              mat.color.copy(p.midColor).lerp(p.coolColor, Math.min(1, (pt - 0.22) / 0.78));
             }
           }
         }
@@ -1508,7 +1534,7 @@ export class CombatScene {
           s.mesh.rotation.x += s.rotVel.x * safeDt;
           s.mesh.rotation.y += s.rotVel.y * safeDt;
           s.mesh.rotation.z += s.rotVel.z * safeDt;
-          s.mat.emissiveIntensity = Math.max(0, 1.85 * Math.pow(1 - t, 2.1));
+          s.mat.emissiveIntensity = Math.max(0, 1.85 * Math.pow(remT, 2.1));
           const shrink = t > 0.72 ? Math.max(0.01, 1 - (t - 0.72) / 0.28) : 1;
           s.mesh.visible = shrink > 0.02;
           if (t > 0.72) s.mesh.scale.multiplyScalar(Math.pow(0.2, safeDt));

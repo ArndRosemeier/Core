@@ -429,7 +429,7 @@ export class GalaxyScene {
           curPos: startP.clone(),
           startPos: startP.clone(),
           targetPos: desiredOrbitPos.clone(),
-          moveT: 1,
+          moveT: v && startP.distanceToSquared(desiredOrbitPos) > 0.2 ? 0 : 1,
           moveDuration: 0.85,
           curYaw: initYaw,
           targetYaw: initYaw,
@@ -570,9 +570,12 @@ export class GalaxyScene {
 
     // Smoothly animate every fleet & World-Ark cruising along jump lanes or orbiting its star!
     for (const v of this.vessels.values()) {
+      v.root.visible = true;
       if (v.moveT < 1) {
-        v.moveT = Math.min(1, v.moveT + safeDt / v.moveDuration);
-        const ease = v.moveT < 0.5 ? 4 * v.moveT * v.moveT * v.moveT : 1 - Math.pow(-2 * v.moveT + 2, 3) / 2;
+        const dur = Math.max(0.1, v.moveDuration);
+        v.moveT = Math.min(1, v.moveT + safeDt / dur);
+        const ease =
+          v.moveT < 0.5 ? 4 * v.moveT * v.moveT * v.moveT : 1 - Math.pow(Math.max(0, -2 * v.moveT + 2), 3) / 2;
         v.curPos.lerpVectors(v.startPos, v.targetPos, ease);
         const dx = v.targetPos.x - v.startPos.x;
         const dz = v.targetPos.z - v.startPos.z;
