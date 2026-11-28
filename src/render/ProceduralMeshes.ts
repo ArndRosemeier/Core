@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { resolveAssetUrl } from '../assetsResolver.ts';
 import { ARK_MODULES } from '../game/data/modules.ts';
 import type { Ark, MineDoctrine, PlacedModule, ShipClassId } from '../game/types.ts';
 
@@ -7,7 +8,7 @@ let cachedNebulaTex: THREE.Texture | null = null;
 
 export function getNebulaTexture(): THREE.Texture {
   if (!cachedNebulaTex) {
-    cachedNebulaTex = textureLoader.load('./assets/img/nebula_backdrop.jpg');
+    cachedNebulaTex = textureLoader.load(resolveAssetUrl('./assets/img/nebula_backdrop.jpg'));
     cachedNebulaTex.colorSpace = THREE.SRGBColorSpace;
   }
   return cachedNebulaTex;

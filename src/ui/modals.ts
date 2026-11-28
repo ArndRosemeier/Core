@@ -1,3 +1,4 @@
+import { resolveAssetUrl } from '../assetsResolver.ts';
 import { FACTIONS, FACTION_LIST } from '../game/data/factions.ts';
 import { computeBlueprintStats, SHIP_CLASSES, SHIP_CLASS_LIST, SHIP_LOADOUT_SLOTS } from '../game/data/ships.ts';
 import { TECH_BRANCH_META, TECH_MAP, TECH_NODES } from '../game/data/techTree.ts';
@@ -37,7 +38,7 @@ export function renderCampaignSetupModal(
             ${FACTION_LIST.map(
               (f) => `
               <div class="faction-card ${draft.playerFaction === f.id ? 'selected' : ''}" data-faction="${f.id}">
-                <img src="${f.portrait}" alt="${f.leaderName}" />
+                <img src="${resolveAssetUrl(f.portrait)}" alt="${f.leaderName}" />
                 <div class="faction-card-info">
                   <strong style="color:${f.primaryColor};font-family:var(--font-heading);font-size:15px;">${f.name}</strong>
                   <span style="font-size:11px;color:var(--text-secondary);">${f.leaderName}</span>
@@ -173,7 +174,7 @@ export function renderCodexModal(container: HTMLElement, actions: ModalActions):
           ${FACTION_LIST.map(
             (f) => `
             <div class="faction-card">
-              <img src="${f.portrait}" alt="${f.leaderName}" />
+              <img src="${resolveAssetUrl(f.portrait)}" alt="${f.leaderName}" />
               <div class="faction-card-info">
                 <strong style="color:${f.primaryColor};font-family:var(--font-heading);font-size:14px;">${f.name}</strong>
                 <span style="font-size:11px;color:var(--text-secondary);">${f.leaderName}</span>
@@ -476,7 +477,7 @@ export function renderHyperspaceCommsModal(
 
           <div class="comms-layout">
             <div class="comms-portrait-wrap">
-              <img class="comms-portrait" src="${targetDef.portrait}" alt="${targetDef.leaderName}" />
+              <img class="comms-portrait" src="${resolveAssetUrl(targetDef.portrait)}" alt="${targetDef.leaderName}" />
               <div>
                 <strong style="font-family:var(--font-heading);font-size:17px;color:${targetDef.primaryColor};">${targetDef.leaderName}</strong>
                 <div style="font-size:12px;color:var(--text-secondary);">${targetDef.name}</div>
@@ -676,7 +677,7 @@ export function renderVictoryModal(container: HTMLElement, state: GameState, act
         </h2>
       </div>
       <div class="modal-body" style="text-align:center;">
-        <img src="${winner.portrait}" alt="${winner.leaderName}" style="width:140px;height:140px;border-radius:8px;object-fit:cover;border:1px solid var(--border-strong);margin-bottom:12px;" />
+        <img src="${resolveAssetUrl(winner.portrait)}" alt="${winner.leaderName}" style="width:140px;height:140px;border-radius:8px;object-fit:cover;border:1px solid var(--border-strong);margin-bottom:12px;" />
         <h3 style="margin:0 0 6px 0;font-family:var(--font-display);letter-spacing:0.12em;color:${winner.primaryColor};">${winner.name}</h3>
         <div class="mono text-cyan" style="font-size:12px;margin-bottom:10px;">${state.victory.type.replace('_', ' ').toUpperCase()} · TURN ${state.turn}</div>
         <p style="color:var(--text-secondary);font-size:14px;">${state.victory.summary}</p>

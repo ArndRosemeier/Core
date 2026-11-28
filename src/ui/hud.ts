@@ -1,3 +1,4 @@
+import { resolveAssetUrl } from '../assetsResolver.ts';
 import { FACTIONS } from '../game/data/factions.ts';
 import { ARK_MODULES, ARK_MODULE_LIST } from '../game/data/modules.ts';
 import { SHIP_CLASSES, SHIP_CLASS_LIST } from '../game/data/ships.ts';
@@ -126,7 +127,7 @@ function buildTopBarHtml(state: GameState, view: ViewMode, isMuted: boolean): st
   return `
     <header class="panel topbar">
       <div class="topbar-brand">
-        <img class="topbar-portrait" src="${fDef.portrait}" alt="${fDef.leaderName}" />
+        <img class="topbar-portrait" src="${resolveAssetUrl(fDef.portrait)}" alt="${fDef.leaderName}" />
         <div>
           <div class="topbar-title">CORE</div>
           <div class="mono" style="font-size:10px;color:${fDef.primaryColor};">${fDef.name.toUpperCase()}</div>

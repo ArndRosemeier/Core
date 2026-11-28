@@ -1,3 +1,5 @@
+import { fetchAssetArrayBuffer, resolveAssetUrl } from '../assetsResolver.ts';
+
 export type SfxName =
   | 'ui_click'
   | 'turn_chime'
@@ -27,12 +29,12 @@ class AudioManagerImpl {
       if (AC) this.ctx = new AC();
     }
     if (!this.musicEls) {
-      const frontier = new Audio('./assets/music/theme_frontier.mp3');
+      const frontier = new Audio(resolveAssetUrl('./assets/music/theme_frontier.mp3'));
       frontier.loop = true;
       frontier.preload = 'metadata';
       frontier.volume = 0;
 
-      const siege = new Audio('./assets/music/theme_siege.mp3');
+      const siege = new Audio(resolveAssetUrl('./assets/music/theme_siege.mp3'));
       siege.loop = true;
       siege.preload = 'metadata';
       siege.volume = 0;
@@ -73,9 +75,8 @@ class AudioManagerImpl {
     if (!this.ctx) return null;
     this.loadingSfx.add(name);
     try {
-      const res = await fetch(`./assets/sfx/${name}.mp3`);
-      if (!res.ok) return null;
-      const arr = await res.arrayBuffer();
+      const arr = await fetchAssetArrayBuffer(`./assets/sfx/${name}.mp3`);
+      if (!arr) return null;
       const buf = await this.ctx.decodeAudioData(arr);
       this.sfxBuffers.set(name, buf);
       return buf;
