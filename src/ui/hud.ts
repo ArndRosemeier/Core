@@ -1,0 +1,675 @@
+import { FACTIONS } from '../game/data/factions.ts';
+import { ARK_MODULES, ARK_MODULE_LIST } from '../game/data/modules.ts';
+import { SHIP_CLASSES, SHIP_CLASS_LIST } from '../game/data/ships.ts';
+import { TECH_MAP } from '../game/data/techTree.ts';
+import { canPlaceModuleAt, computeArkStats, getModuleAt } from '../game/engine/arkGrid.ts';
+import { hasSavedGame } from '../game/engine/saveLoad.ts';
+import type {
+  GameState,
+  MineDoctrine,
+  ShipClassId,
+  StealthMissionType,
+} from '../game/types.ts';
+import type { ViewMode } from '../render/SceneManager.ts';
+
+export interface HudCallbacks {
+  onNewCampaign: () => void;
+  onContinueCampaign: () => void;
+  onQuickSkirmish: () => void;
+  onOpenCodex: () => void;
+  onToggleMute: () => void;
+  onSwitchView: (view: 'galaxy' | 'ark') => void;
+  onOpenTech: () => void;
+  onOpenFleetDesigner: () => void;
+  onOpenComms: () => void;
+  onEndTurn: () => void;
+  onSaveGame: () => void;
+  onReturnToTitle: () => void;
+  onSelectArk: (arkId: string) => void;
+  onSelectFleet: (fleetId: string) => void;
+  onMoveSelectedArkToSelectedSystem: () => void;
+  onMoveSelectedFleetToSelectedSystem: () => void;
+  onDeploySensorRelay: () => void;
+  onSplitGhostCell: (fleetId: string) => void;
+  onRunStealthOp: (fleetId: string, mission: StealthMissionType) => void;
+  onSelectBuildModule: (defId: string | null) => void;
+  onClickArkGridCell: (x: number, y: number) => void;
+  onDemolishModule: (uid: string) => void;
+  onRepairArk: () => void;
+  onChangeMineDoctrine: (doc: MineDoctrine) => void;
+  onQueueShip: (classId: ShipClassId) => void;
+  onCommissionDaughterArk: () => void;
+  onCombatEcmSweep: () => void;
+  onCombatEndRound: () => void;
+  onCombatAutoResolve: () => void;
+  onCombatRetreat: () => void;
+  onCombatSelectUnit: (uid: string) => void;
+}
+
+export function renderTitleHud(container: HTMLElement, isMuted: boolean, cb: HudCallbacks): void {
+  const canContinue = hasSavedGame();
+  container.innerHTML = `
+    <div class="title-shell">
+      <div class="title-vignette"></div>
+      <div class="title-top-controls">
+        <button class="btn btn-sm" id="btn-title-mute">${isMuted ? 'AUDIO: MUTED' : 'AUDIO: ON'}</button>
+        <button class="btn btn-sm" id="btn-title-codex">CODEX</button>
+      </div>
+
+      <div id="title-hotspots-layer" style="position:fixed;inset:0;pointer-events:none;"></div>
+
+      <div class="title-hero">
+        <div class="title-eyebrow">3D TURN-BASED LIVING ARK STRATEGY</div>
+        <h1 class="title-logo">CORE</h1>
+        <p class="title-tagline">
+          Command colossal modular World-Arks across the Shattered Frontier. Wrap your city-hull in intelligent minefields, deploy cloaked Ghost Runners, and break rival bastions with combined-arms fleets.
+        </p>
+
+        <div class="title-menu">
+          <button class="btn btn-primary" id="btn-title-new">
+            <span>NEW CAMPAIGN</span>
+            <span class="mono" style="font-size:11px;">START</span>
+          </button>
+          ${
+            canContinue
+              ? `<button class="btn btn-cyan" id="btn-title-continue">
+                  <span>CONTINUE CAMPAIGN</span>
+                  <span class="mono" style="font-size:11px;">LOAD</span>
+                </button>`
+              : ''
+          }
+          <button class="btn" id="btn-title-skirmish">
+            <span>3D ARK SIEGE SANDBOX</span>
+            <span class="mono" style="font-size:11px;">PLAY</span>
+          </button>
+          <button class="btn" id="btn-title-codex-main">
+            <span>FRONTIER CODEX</span>
+            <span class="mono" style="font-size:11px;">LORE</span>
+          </button>
+        </div>
+
+        <div class="title-footer-hint">
+          CLICK THE 3D WORLD-ARK OR HOTSPOTS TO INTERACT · ORIGINAL LYRIA SOUNDTRACK
+        </div>
+      </div>
+    </div>
+  `;
+
+  (container.querySelector('#btn-title-new') as HTMLButtonElement).onclick = cb.onNewCampaign;
+  const cont = container.querySelector('#btn-title-continue') as HTMLButtonElement | null;
+  if (cont) cont.onclick = cb.onContinueCampaign;
+  (container.querySelector('#btn-title-skirmish') as HTMLButtonElement).onclick = cb.onQuickSkirmish;
+  (container.querySelector('#btn-title-codex') as HTMLButtonElement).onclick = cb.onOpenCodex;
+  (container.querySelector('#btn-title-codex-main') as HTMLButtonElement).onclick = cb.onOpenCodex;
+  (container.querySelector('#btn-title-mute') as HTMLButtonElement).onclick = cb.onToggleMute;
+}
+
+function buildTopBarHtml(state: GameState, view: ViewMode, isMuted: boolean): string {
+  const playerId = state.settings.playerFaction;
+  const fDef = FACTIONS[playerId];
+  const fState = state.factions[playerId];
+  const myArks = state.arks.filter((a) => a.factionId === playerId);
+
+  let alloyNet = 0;
+  let fluxNet = 0;
+  let dataNet = 0;
+  let crewCap = 0;
+  for (const a of myArks) {
+    const st = computeArkStats(a, fState);
+    alloyNet += st.alloyIncome;
+    fluxNet += st.fluxIncome;
+    dataNet += st.dataIncome;
+    crewCap += st.crewCap;
+  }
+  const activeTech = fState.activeTechId ? TECH_MAP[fState.activeTechId] : null;
+
+  return `
+    <header class="panel topbar">
+      <div class="topbar-brand">
+        <img class="topbar-portrait" src="${fDef.portrait}" alt="${fDef.leaderName}" />
+        <div>
+          <div class="topbar-title">CORE</div>
+          <div class="mono" style="font-size:10px;color:${fDef.primaryColor};">${fDef.name.toUpperCase()}</div>
+        </div>
+      </div>
+
+      <div class="res-strip">
+        <div class="res-item">
+          <span class="res-label">Alloy</span>
+          <span class="res-val text-amber">${Math.floor(fState.resources.alloy)}<span class="res-delta">+${alloyNet}</span></span>
+        </div>
+        <div class="res-item">
+          <span class="res-label">Flux</span>
+          <span class="res-val text-cyan">${Math.floor(fState.resources.flux)}<span class="res-delta">+${fluxNet}</span></span>
+        </div>
+        <div class="res-item">
+          <span class="res-label">Crew</span>
+          <span class="res-val text-bio">${Math.floor(fState.resources.crew)}<span class="res-delta">/${crewCap}</span></span>
+        </div>
+        <div class="res-item">
+          <span class="res-label">Data</span>
+          <span class="res-val">${Math.floor(fState.resources.data)}<span class="res-delta text-cyan">+${dataNet}</span></span>
+        </div>
+      </div>
+
+      <nav class="nav-tabs">
+        <button class="nav-tab ${view === 'galaxy' ? 'active' : ''}" id="tab-galaxy">STAR MAP</button>
+        <button class="nav-tab ${view === 'ark' ? 'active' : ''}" id="tab-ark">ARK BAY</button>
+        <button class="nav-tab" id="tab-fleet">FLEETS</button>
+        <button class="nav-tab" id="tab-tech">${activeTech ? `TECH · ${Math.round((fState.techProgress / activeTech.costData) * 100)}%` : 'TECH !'}</button>
+        <button class="nav-tab" id="tab-comms">COMMS</button>
+      </nav>
+
+      <div class="topbar-right">
+        <span class="turn-chip">TURN ${state.turn}</span>
+        <button class="btn btn-sm" id="btn-mute" title="Toggle Audio">${isMuted ? 'MUTE' : 'SFX'}</button>
+        <button class="btn btn-sm" id="btn-save" title="Save Campaign">SAVE</button>
+        <button class="btn btn-sm" id="btn-menu" title="Title Screen">MENU</button>
+        <button class="btn btn-primary" id="btn-end-turn">END TURN</button>
+      </div>
+    </header>
+  `;
+}
+
+function wireTopBar(container: HTMLElement, cb: HudCallbacks): void {
+  (container.querySelector('#tab-galaxy') as HTMLButtonElement).onclick = () => cb.onSwitchView('galaxy');
+  (container.querySelector('#tab-ark') as HTMLButtonElement).onclick = () => cb.onSwitchView('ark');
+  (container.querySelector('#tab-fleet') as HTMLButtonElement).onclick = cb.onOpenFleetDesigner;
+  (container.querySelector('#tab-tech') as HTMLButtonElement).onclick = cb.onOpenTech;
+  (container.querySelector('#tab-comms') as HTMLButtonElement).onclick = cb.onOpenComms;
+  (container.querySelector('#btn-mute') as HTMLButtonElement).onclick = cb.onToggleMute;
+  (container.querySelector('#btn-save') as HTMLButtonElement).onclick = cb.onSaveGame;
+  (container.querySelector('#btn-menu') as HTMLButtonElement).onclick = cb.onReturnToTitle;
+  (container.querySelector('#btn-end-turn') as HTMLButtonElement).onclick = cb.onEndTurn;
+}
+
+export function renderGalaxyHud(container: HTMLElement, state: GameState, isMuted: boolean, cb: HudCallbacks): void {
+  const playerId = state.settings.playerFaction;
+  const sys = state.systems.find((s) => s.id === state.selectedSystemId) ?? state.systems[0];
+  const myArks = state.arks.filter((a) => a.factionId === playerId);
+  const myFleets = state.fleets.filter((f) => f.factionId === playerId);
+  const selectedArk = myArks.find((a) => a.id === state.selectedArkId) ?? myArks[0] ?? null;
+  const selectedFleet = myFleets.find((f) => f.id === state.selectedFleetId) ?? myFleets[0] ?? null;
+
+  const featureLabel: Record<string, string> = {
+    asteroid_belt: 'Rich Asteroid Belt',
+    gas_giant: 'Flux Gas Giant',
+    ancient_wreck: 'Ancient Derelict Wreck',
+    cradle_relic: 'Precursor Cradle Relic',
+    nebula_storm: 'Ionized Nebula Storm',
+    barren_drift: 'Barren Void Drift',
+  };
+
+  const enemyArkHere = state.arks.find((a) => a.systemId === sys.id && a.factionId !== playerId);
+  const enemyFleetsHere = state.fleets.filter((f) => f.systemId === sys.id && f.factionId !== playerId && !f.isCloaked);
+  const ghostHere = myFleets.find((f) => f.systemId === sys.id && f.isCloaked);
+
+  container.innerHTML = `
+    <div class="star-labels-layer" id="star-labels-layer"></div>
+    ${buildTopBarHtml(state, 'galaxy', isMuted)}
+
+    <aside class="panel side-left">
+      <div class="section-title">
+        <span>${sys.name}</span>
+        <span class="mono" style="font-size:10px;color:var(--text-muted);">${featureLabel[sys.feature] ?? sys.feature}</span>
+      </div>
+
+      <div class="stat-row">
+        <span class="text-muted">Harvester Control</span>
+        <strong style="color:${sys.harvesterOwner ? FACTIONS[sys.harvesterOwner].primaryColor : 'var(--text-muted)'};">
+          ${sys.harvesterOwner ? FACTIONS[sys.harvesterOwner].name : 'Unclaimed'}
+        </strong>
+      </div>
+
+      <div style="margin-top:4px;">
+        <div class="stat-row"><span class="text-muted">Alloy Vein</span><span class="mono text-amber">${sys.alloyReserve} / ${sys.maxAlloyReserve}</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${Math.round((sys.alloyReserve / Math.max(1, sys.maxAlloyReserve)) * 100)}%;background:var(--amber);"></div></div>
+      </div>
+      <div>
+        <div class="stat-row"><span class="text-muted">Flux Reserve</span><span class="mono text-cyan">${sys.fluxReserve} / ${sys.maxFluxReserve}</span></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${Math.round((sys.fluxReserve / Math.max(1, sys.maxFluxReserve)) * 100)}%;background:var(--cyan);"></div></div>
+      </div>
+      ${
+        sys.salvageTechId
+          ? `<div class="mono text-bio" style="font-size:11px;margin-top:4px;">★ Unclaimed Precursor Blueprint detected! Anchor an Ark in range to salvage.</div>`
+          : ''
+      }
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+        ${
+          selectedArk && selectedArk.systemId !== sys.id
+            ? `<button class="btn btn-primary btn-sm" id="btn-move-ark">CREEP ${selectedArk.name} HERE</button>`
+            : ''
+        }
+        ${
+          selectedFleet && selectedFleet.systemId !== sys.id
+            ? `<button class="btn btn-cyan btn-sm" id="btn-move-fleet">SEND FLEET HERE</button>`
+            : ''
+        }
+        <button class="btn btn-sm" id="btn-deploy-relay" ${sys.sensorRelayOwners.includes(playerId) ? 'disabled' : ''}>
+          ${sys.sensorRelayOwners.includes(playerId) ? 'RELAY ONLINE' : 'SENSOR RELAY (30A/20F)'}
+        </button>
+      </div>
+
+      ${
+        enemyArkHere || enemyFleetsHere.length > 0
+          ? `
+            <div class="divider"></div>
+            <div class="section-title" style="color:var(--danger);">HOSTILE CONTACTS HERE</div>
+            ${
+              enemyArkHere
+                ? `<div class="unit-item">
+                    <strong style="color:${FACTIONS[enemyArkHere.factionId].primaryColor};">${enemyArkHere.name}</strong>
+                    <span class="mono" style="font-size:11px;color:var(--text-secondary);">Mines: ${enemyArkHere.minesCurrent} (${enemyArkHere.mineDoctrine.toUpperCase()})${enemyArkHere.mineJammedTurns > 0 ? ' · JAMMED!' : ''}</span>
+                    ${
+                      state.factions[playerId].revealedArkIds.includes(enemyArkHere.id)
+                        ? `<span class="mono text-cyan" style="font-size:11px;">[INTEL MAPPED: ${enemyArkHere.modules.length} hull modules]</span>`
+                        : `<span class="mono text-muted" style="font-size:11px;">Hull blueprint hidden—send a Ghost Runner.</span>`
+                    }
+                  </div>`
+                : ''
+            }
+            ${enemyFleetsHere
+              .map(
+                (ef) => `<div class="unit-item"><strong>${ef.name}</strong><span class="mono" style="font-size:11px;">${ef.ships.length} warships</span></div>`
+              )
+              .join('')}
+          `
+          : ''
+      }
+
+      ${
+        ghostHere
+          ? `
+            <div class="divider"></div>
+            <div class="section-title" style="color:var(--cyan);">GHOST RUNNER STEALTH OPS</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <button class="btn btn-cyan btn-sm" data-stealth="shadow" data-fid="${ghostHere.id}">SCAN ARK</button>
+              <button class="btn btn-cyan btn-sm" data-stealth="siphon" data-fid="${ghostHere.id}">SIPHON TECH</button>
+              <button class="btn btn-danger btn-sm" data-stealth="jam_mines" data-fid="${ghostHere.id}">JAM MINES</button>
+              <button class="btn btn-sm" data-stealth="tap_harvester" data-fid="${ghostHere.id}">TAP RIG</button>
+            </div>
+          `
+          : ''
+      }
+
+      <div class="divider"></div>
+      <div class="section-title">YOUR WORLD-ARKS (${myArks.length})</div>
+      ${myArks
+        .map((a) => {
+          const st = computeArkStats(a, state.factions[playerId]);
+          const loc = state.systems.find((s) => s.id === a.systemId)?.name ?? a.systemId;
+          const dest = a.targetSystemId ? state.systems.find((s) => s.id === a.targetSystemId)?.name : null;
+          return `
+            <div class="unit-item ${selectedArk?.id === a.id ? 'selected' : ''}" data-sel-ark="${a.id}" style="cursor:pointer;">
+              <div style="display:flex;justify-content:space-between;">
+                <strong class="text-amber">${a.name}</strong>
+                <span class="mono" style="font-size:11px;">${a.minesCurrent}/${st.mineCap} MINES</span>
+              </div>
+              <span class="mono" style="font-size:11px;color:var(--text-secondary);">
+                ${dest ? `Crawling -> ${dest} (${Math.round(a.moveProgress * 100)}%)` : `Anchored @ ${loc}`}
+              </span>
+              ${st.hasGenesisCore ? `<span class="mono text-amber" style="font-size:11px;">★ GENESIS BEACON: ${a.genesisTurnsActive}/10 TURNS</span>` : ''}
+            </div>
+          `;
+        })
+        .join('')}
+
+      <div class="section-title" style="margin-top:4px;">YOUR STRIKE FLEETS (${myFleets.length})</div>
+      ${myFleets
+        .map((f) => {
+          const loc = state.systems.find((s) => s.id === f.systemId)?.name ?? f.systemId;
+          const hasGhost = f.ships.some((s) => s.classId === 'ghost') && !f.isCloaked;
+          return `
+            <div class="unit-item ${selectedFleet?.id === f.id ? 'selected' : ''}" data-sel-flt="${f.id}" style="cursor:pointer;">
+              <div style="display:flex;justify-content:space-between;">
+                <strong class="${f.isCloaked ? 'text-cyan' : ''}">${f.isCloaked ? '◈ ' : ''}${f.name}</strong>
+                <span class="mono" style="font-size:11px;">${f.ships.length} ships</span>
+              </div>
+              <span class="mono" style="font-size:11px;color:var(--text-secondary);">@ ${loc}${f.path.length > 0 ? ` -> ${f.path.length} jumps` : ''}</span>
+              ${hasGhost ? `<button class="btn btn-cyan btn-sm" data-split-ghost="${f.id}">DETACH CLOAKED GHOST</button>` : ''}
+            </div>
+          `;
+        })
+        .join('')}
+    </aside>
+
+    <aside class="panel side-right">
+      <div class="section-title">
+        <span>OPERATIONS LOG</span>
+        <span class="mono" style="font-size:10px;color:var(--text-muted);">R-CLICK STAR TO MOVE</span>
+      </div>
+      <div class="log-list">
+        ${state.log
+          .slice(0, 14)
+          .map((e) => `<div class="log-entry ${e.category}"><span class="mono" style="opacity:0.6;">[T${e.turn}]</span> ${e.text}</div>`)
+          .join('')}
+      </div>
+    </aside>
+  `;
+
+  wireTopBar(container, cb);
+
+  const btnMoveArk = container.querySelector('#btn-move-ark') as HTMLButtonElement | null;
+  if (btnMoveArk) btnMoveArk.onclick = cb.onMoveSelectedArkToSelectedSystem;
+  const btnMoveFlt = container.querySelector('#btn-move-fleet') as HTMLButtonElement | null;
+  if (btnMoveFlt) btnMoveFlt.onclick = cb.onMoveSelectedFleetToSelectedSystem;
+  (container.querySelector('#btn-deploy-relay') as HTMLButtonElement).onclick = cb.onDeploySensorRelay;
+
+  container.querySelectorAll<HTMLElement>('[data-sel-ark]').forEach((el) => {
+    el.onclick = () => cb.onSelectArk(el.dataset.selArk!);
+  });
+  container.querySelectorAll<HTMLElement>('[data-sel-flt]').forEach((el) => {
+    el.onclick = () => cb.onSelectFleet(el.dataset.selFlt!);
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-split-ghost]').forEach((b) => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      cb.onSplitGhostCell(b.dataset.splitGhost!);
+    };
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-stealth]').forEach((b) => {
+    b.onclick = () => cb.onRunStealthOp(b.dataset.fid!, b.dataset.stealth as StealthMissionType);
+  });
+}
+
+export function renderArkBayHud(
+  container: HTMLElement,
+  state: GameState,
+  selectedBuildDefId: string | null,
+  inspectedCell: { x: number; y: number } | null,
+  isMuted: boolean,
+  cb: HudCallbacks
+): void {
+  const playerId = state.settings.playerFaction;
+  const fState = state.factions[playerId];
+  const myArks = state.arks.filter((a) => a.factionId === playerId);
+  const ark = myArks.find((a) => a.id === state.selectedArkId) ?? myArks[0];
+  if (!ark) return;
+
+  const stats = computeArkStats(ark, fState);
+  const inspectedMod = inspectedCell ? getModuleAt(ark, inspectedCell.x, inspectedCell.y) : null;
+  const inspectedDef = inspectedMod ? ARK_MODULES[inspectedMod.defId] : null;
+  const canCommissionDaughter = fState.unlockedTechs.includes('hull_t3_daughter') && myArks.length < 3;
+  const isCompact = ark.gridSize >= 9;
+
+  const doctrines: Array<{ id: MineDoctrine; label: string; req?: string }> = [
+    { id: 'hunter', label: 'HUNTER' },
+    { id: 'emp', label: 'EMP', req: 'bastion_t1_emp' },
+    { id: 'flak', label: 'FLAK', req: 'bastion_t1_flak' },
+    { id: 'mimic', label: 'MIMIC', req: 'bastion_t2_mimic' },
+  ];
+
+  container.innerHTML = `
+    ${buildTopBarHtml(state, 'ark', isMuted)}
+
+    <aside class="panel ark-bay-left">
+      <div class="section-title">
+        <span>${ark.name}</span>
+        <span class="mono" style="font-size:10px;color:var(--text-muted);">${ark.gridSize}×${ark.gridSize} FRAME</span>
+      </div>
+
+      ${
+        myArks.length > 1
+          ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${myArks
+                .map((a) => `<button class="btn btn-sm ${a.id === ark.id ? 'btn-primary' : ''}" data-pick-ark="${a.id}">${a.name}</button>`)
+                .join('')}
+            </div>`
+          : ''
+      }
+
+      <div class="stat-row"><span class="text-muted">Power Grid</span><span class="mono ${stats.powerNet < 0 ? 'text-danger' : 'text-amber'}">${stats.powerGen} / ${stats.powerUse} (${stats.powerNet >= 0 ? '+' : ''}${stats.powerNet})</span></div>
+      <div class="stat-row"><span class="text-muted">Mass / Crawl Speed</span><span class="mono">${stats.totalMass}t · ${Math.round(stats.strategicSpeed * 100)}% lane/turn</span></div>
+      <div class="stat-row"><span class="text-muted">Hull Integrity</span><span class="mono text-bio">${stats.totalHp} / ${stats.maxHp}</span></div>
+      <div class="stat-row"><span class="text-muted">Harvester Radius</span><span class="mono text-cyan">${stats.harvesterRange} jumps</span></div>
+
+      <div class="divider"></div>
+      <div class="section-title">DIRECTIONAL ARMOR</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        <div class="unit-item" style="margin:0;padding:6px 8px;"><span class="mono text-muted" style="font-size:10px;">BOW</span><strong class="mono text-amber">${stats.facingArmor.bow} ARM</strong></div>
+        <div class="unit-item" style="margin:0;padding:6px 8px;"><span class="mono text-muted" style="font-size:10px;">STERN</span><strong class="mono text-amber">${stats.facingArmor.stern} ARM</strong></div>
+        <div class="unit-item" style="margin:0;padding:6px 8px;"><span class="mono text-muted" style="font-size:10px;">PORT</span><strong class="mono text-amber">${stats.facingArmor.port} ARM</strong></div>
+        <div class="unit-item" style="margin:0;padding:6px 8px;"><span class="mono text-muted" style="font-size:10px;">STBD</span><strong class="mono text-amber">${stats.facingArmor.starboard} ARM</strong></div>
+      </div>
+
+      <div class="divider"></div>
+      <div class="section-title">
+        <span>SMART-MINE PERIMETER</span>
+        <span class="mono text-danger">${ark.minesCurrent}/${stats.mineCap}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;">
+        ${doctrines
+          .map((d) => {
+            const ok = !d.req || fState.unlockedTechs.includes(d.req);
+            return `<button class="btn btn-sm ${ark.mineDoctrine === d.id ? 'btn-primary' : ''}" data-doc="${d.id}" ${ok ? '' : 'disabled'} style="padding:5px 4px;font-size:11px;">${d.label}</button>`;
+          })
+          .join('')}
+      </div>
+
+      <div style="display:flex;gap:6px;margin-top:6px;">
+        <button class="btn btn-sm btn-block" id="btn-repair-ark" ${stats.totalHp >= stats.maxHp ? 'disabled' : ''}>REPAIR ALL MODULES</button>
+      </div>
+      ${
+        canCommissionDaughter
+          ? `<button class="btn btn-cyan btn-sm btn-block" id="btn-daughter-ark">COMMISSION DAUGHTER ARK (240A / 140F / 18C)</button>`
+          : ''
+      }
+
+      <div class="divider"></div>
+      <div class="section-title">FLEET DRYDOCK (${ark.buildQueue.length} QUEUED)</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        ${SHIP_CLASS_LIST.map((sc) => {
+          const ok = !sc.requiredTech || fState.unlockedTechs.includes(sc.requiredTech);
+          return `<button class="btn btn-sm" data-build-ship="${sc.id}" ${ok ? '' : 'disabled'} title="${sc.role}">${sc.name.split(' ')[0]}</button>`;
+        }).join('')}
+      </div>
+      ${
+        ark.buildQueue.length > 0
+          ? `<div style="margin-top:6px;">
+              ${ark.buildQueue
+                .map(
+                  (q) =>
+                    `<div class="stat-row"><span class="mono" style="font-size:11px;">${SHIP_CLASSES[q.classId].name}</span><span class="mono text-cyan" style="font-size:11px;">${q.turnsLeft}t</span></div>`
+                )
+                .join('')}
+            </div>`
+          : ''
+      }
+    </aside>
+
+    <aside class="panel ark-bay-right">
+      <div class="section-title">
+        <span>HULL BLUEPRINT DECK</span>
+        <span class="mono" style="font-size:10px;color:var(--cyan);">CLICK GRID OR 3D HULL</span>
+      </div>
+
+      <div class="ark-grid-wrap">
+        <span class="ark-facing-label">▲ BOW (FORWARD) ▲</span>
+        <div class="ark-grid" style="grid-template-columns:repeat(${ark.gridSize}, 1fr);">
+          ${Array.from({ length: ark.gridSize * ark.gridSize }, (_, idx) => {
+            const x = idx % ark.gridSize;
+            const y = Math.floor(idx / ark.gridSize);
+            const mod = getModuleAt(ark, x, y);
+            const def = mod ? ARK_MODULES[mod.defId] : null;
+            const canPlace = !mod && selectedBuildDefId ? canPlaceModuleAt(ark, x, y, selectedBuildDefId).ok : false;
+            const isSel = inspectedCell?.x === x && inspectedCell?.y === y;
+            return `
+              <button
+                class="ark-cell ${isCompact ? 'compact' : ''} ${mod ? 'occupied' : ''} ${canPlace ? 'can-place' : ''} ${isSel ? 'selected' : ''} ${mod?.damaged ? 'damaged' : ''}"
+                data-gx="${x}"
+                data-gy="${y}"
+                style="${def ? `background:${def.color}2e;border-color:${def.color}99;` : ''}"
+                title="${def ? `${def.name} (${mod!.hp}/${mod!.maxHp} HP)` : canPlace ? 'Click to weld module here' : 'Empty hull slot'}"
+              >
+                ${def ? def.shortName.slice(0, 5) : canPlace ? '+' : ''}
+              </button>
+            `;
+          }).join('')}
+        </div>
+        <span class="ark-facing-label">▼ STERN (THRUSTERS) ▼</span>
+      </div>
+
+      ${
+        inspectedMod && inspectedDef
+          ? `
+            <div class="unit-item" style="margin-top:4px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong style="color:${inspectedDef.color};">${inspectedDef.name}</strong>
+                <span class="mono" style="font-size:11px;">${inspectedMod.hp}/${inspectedMod.maxHp} HP</span>
+              </div>
+              <span style="font-size:11px;color:var(--text-secondary);">${inspectedDef.adjacencyHint}</span>
+              ${
+                stats.adjacencyBonuses[inspectedMod.uid]?.reasons.length
+                  ? `<span class="mono text-amber" style="font-size:11px;">ACTIVE SYNERGY: ${stats.adjacencyBonuses[inspectedMod.uid].reasons.join(', ')}</span>`
+                  : ''
+              }
+              ${
+                !inspectedDef.isCore
+                  ? `<button class="btn btn-danger btn-sm" id="btn-demolish-mod">SCRAP MODULE (+50% ALLOY)</button>`
+                  : ''
+              }
+            </div>
+          `
+          : ''
+      }
+
+      <div class="divider"></div>
+      <div class="section-title">
+        <span>WELD NEW MODULE</span>
+        ${selectedBuildDefId ? `<button class="btn btn-sm" id="btn-clear-mod" style="padding:2px 7px;font-size:10px;">CLEAR</button>` : ''}
+      </div>
+      <div class="module-palette">
+        ${ARK_MODULE_LIST.filter((m) => !m.isCore)
+          .map((m) => {
+            const locked = Boolean(m.requiredTech && !fState.unlockedTechs.includes(m.requiredTech));
+            return `
+              <button class="mod-card ${selectedBuildDefId === m.id ? 'active' : ''}" data-mod-def="${m.id}" ${locked ? 'disabled' : ''} title="${m.description} | ${m.adjacencyHint}">
+                <div class="mod-name"><span class="mod-swatch" style="background:${m.color};"></span>${m.name}</div>
+                <div class="mod-cost">${locked ? 'TECH LOCKED' : `${m.costAlloy}A · ${m.costFlux}F · ${m.power >= 0 ? `+${m.power}` : m.power}P`}</div>
+              </button>
+            `;
+          })
+          .join('')}
+      </div>
+    </aside>
+  `;
+
+  wireTopBar(container, cb);
+
+  container.querySelectorAll<HTMLButtonElement>('[data-pick-ark]').forEach((b) => {
+    b.onclick = () => cb.onSelectArk(b.dataset.pickArk!);
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-doc]').forEach((b) => {
+    b.onclick = () => cb.onChangeMineDoctrine(b.dataset.doc as MineDoctrine);
+  });
+  (container.querySelector('#btn-repair-ark') as HTMLButtonElement).onclick = cb.onRepairArk;
+  const dBtn = container.querySelector('#btn-daughter-ark') as HTMLButtonElement | null;
+  if (dBtn) dBtn.onclick = cb.onCommissionDaughterArk;
+
+  container.querySelectorAll<HTMLButtonElement>('[data-build-ship]').forEach((b) => {
+    b.onclick = () => cb.onQueueShip(b.dataset.buildShip as ShipClassId);
+  });
+  container.querySelectorAll<HTMLButtonElement>('.ark-cell').forEach((cell) => {
+    cell.onclick = () => cb.onClickArkGridCell(Number(cell.dataset.gx), Number(cell.dataset.gy));
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-mod-def]').forEach((b) => {
+    b.onclick = () => cb.onSelectBuildModule(b.dataset.modDef!);
+  });
+  const clr = container.querySelector('#btn-clear-mod') as HTMLButtonElement | null;
+  if (clr) clr.onclick = () => cb.onSelectBuildModule(null);
+  const dem = container.querySelector('#btn-demolish-mod') as HTMLButtonElement | null;
+  if (dem && inspectedMod) dem.onclick = () => cb.onDemolishModule(inspectedMod.uid);
+}
+
+export function renderCombatHud(container: HTMLElement, state: GameState, isMuted: boolean, cb: HudCallbacks): void {
+  const combat = state.activeCombat;
+  if (!combat) return;
+  const playerId = state.settings.playerFaction;
+  const sel = combat.units.find((u) => u.uid === combat.selectedUnitUid && u.hp > 0) ?? null;
+  const playerUnits = combat.units.filter((u) => u.factionId === playerId && u.kind !== 'mine' && u.hp > 0 && !u.retreated);
+
+  container.innerHTML = `
+    <div class="star-labels-layer" id="combat-badges-layer"></div>
+
+    <div class="panel combat-top">
+      <div>
+        <div class="mono text-amber" style="font-size:11px;letter-spacing:0.14em;">TACTICAL ENGAGEMENT · ROUND ${combat.round}</div>
+        <strong style="font-family:var(--font-display);font-size:18px;letter-spacing:0.1em;">${combat.systemName.toUpperCase()}</strong>
+      </div>
+      <div class="mono text-cyan" style="font-size:12px;">
+        CLICK CYAN HEX TO MOVE · CLICK ENEMY IN RANGE TO FIRE
+      </div>
+      <button class="btn btn-sm" id="btn-cbt-mute">${isMuted ? 'MUTED' : 'AUDIO'}</button>
+    </div>
+
+    <div class="panel combat-bottom-left">
+      <div class="section-title">
+        <span>${sel ? sel.name : 'SELECT A UNIT'}</span>
+        <span class="mono" style="font-size:11px;color:var(--cyan);">${sel ? sel.kind.toUpperCase() : ''}</span>
+      </div>
+
+      ${
+        sel
+          ? `
+            <div class="stat-row"><span class="text-muted">Hull / Shields</span><span class="mono">${sel.hp}/${sel.maxHp} · <span class="text-cyan">${sel.shields}/${sel.maxShields} SHD</span></span></div>
+            <div class="stat-row"><span class="text-muted">Firepower / Range / Armor</span><span class="mono">${sel.damage} dmg · ${sel.range} hex · ${sel.armor} arm</span></div>
+            <div class="stat-row"><span class="text-muted">Move / Weapons</span><span class="mono">${sel.empStunnedTurns > 0 ? '<span class="text-danger">EMP STALLED</span>' : `${sel.movePoints}/${sel.maxMovePoints} hex`} · ${sel.hasFired ? 'FIRED' : 'READY'}</span></div>
+            ${
+              sel.facingHp
+                ? `<div style="display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin-top:4px;">
+                    <div class="mono" style="font-size:10px;text-align:center;padding:4px;background:rgba(255,255,255,0.04);">BOW<br/>${sel.facingHp.bow.current}</div>
+                    <div class="mono" style="font-size:10px;text-align:center;padding:4px;background:rgba(255,255,255,0.04);">PORT<br/>${sel.facingHp.port.current}</div>
+                    <div class="mono" style="font-size:10px;text-align:center;padding:4px;background:rgba(255,255,255,0.04);">STBD<br/>${sel.facingHp.starboard.current}</div>
+                    <div class="mono" style="font-size:10px;text-align:center;padding:4px;background:rgba(255,255,255,0.04);">STRN<br/>${sel.facingHp.stern.current}</div>
+                  </div>`
+                : ''
+            }
+          `
+          : `<div class="text-muted" style="font-size:12px;">Click any of your ships on the hex board or below.</div>`
+      }
+
+      <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:4px;">
+        ${playerUnits
+          .map(
+            (u) =>
+              `<button class="btn btn-sm ${sel?.uid === u.uid ? 'btn-primary' : ''}" data-cunit="${u.uid}" style="font-size:11px;padding:4px 8px;">${u.name}${u.hasFired ? ' ✓' : ''}</button>`
+          )
+          .join('')}
+      </div>
+
+      <div class="divider"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        ${
+          sel && sel.factionId === playerId && (sel.mineSweepPower ?? 0) > 0 && !sel.hasFired
+            ? `<button class="btn btn-cyan btn-sm" id="btn-cbt-ecm" style="grid-column:span 2;">FIRE ECM MINE-SWEEP PULSE</button>`
+            : ''
+        }
+        <button class="btn btn-primary" id="btn-cbt-end-round" style="grid-column:span 2;">END ROUND (AI + MINE PHASE)</button>
+        <button class="btn btn-sm" id="btn-cbt-auto">AUTO-RESOLVE</button>
+        <button class="btn btn-danger btn-sm" id="btn-cbt-retreat">SLIP-JUMP RETREAT</button>
+      </div>
+    </div>
+
+    <div class="panel combat-bottom-right">
+      <div class="section-title">TACTICAL TELEMETRY</div>
+      <div class="log-list" style="max-height:170px;">
+        ${combat.log
+          .slice(0, 12)
+          .map((l) => `<div class="log-entry combat">${l}</div>`)
+          .join('')}
+      </div>
+    </div>
+  `;
+
+  (container.querySelector('#btn-cbt-mute') as HTMLButtonElement).onclick = cb.onToggleMute;
+  (container.querySelector('#btn-cbt-end-round') as HTMLButtonElement).onclick = cb.onCombatEndRound;
+  (container.querySelector('#btn-cbt-auto') as HTMLButtonElement).onclick = cb.onCombatAutoResolve;
+  (container.querySelector('#btn-cbt-retreat') as HTMLButtonElement).onclick = cb.onCombatRetreat;
+  const ecmBtn = container.querySelector('#btn-cbt-ecm') as HTMLButtonElement | null;
+  if (ecmBtn) ecmBtn.onclick = cb.onCombatEcmSweep;
+
+  container.querySelectorAll<HTMLButtonElement>('[data-cunit]').forEach((b) => {
+    b.onclick = () => cb.onCombatSelectUnit(b.dataset.cunit!);
+  });
+}

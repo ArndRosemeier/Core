@@ -1,0 +1,155 @@
+{
+  "batch_cost_usd": 0.0888,
+  "assets": [
+    {
+      "asset": "assets/music/theme_frontier.mp3",
+      "type": "music",
+      "model": "google/lyria-3-pro-preview",
+      "prompt": "Atmospheric cinematic sci-fi space strategy soundtrack, deep warm analog synth pads, sparse lonely cello and subtle crystalline arpeggios evoking colossal ancient starships drifting through a shattered nebula, slow majestic tempo, instrumental, no vocals",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 2,
+        "duration_s": 179.15,
+        "bytes": 2866826,
+        "mean_db": -17.4,
+        "max_db": -2.5
+      }
+    },
+    {
+      "asset": "assets/music/theme_siege.mp3",
+      "type": "music",
+      "model": "google/lyria-3-clip-preview",
+      "prompt": "30-second tense tactical sci-fi space battle soundtrack, pulsing deep bass synthesizer, crisp restrained percussion, dark cinematic orchestral strings building strategic tension, instrumental, no vocals",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 2,
+        "duration_s": 30.8,
+        "bytes": 493235,
+        "mean_db": -15.5,
+        "max_db": -1.7
+      }
+    },
+    {
+      "asset": "assets/sfx/ui_click.mp3",
+      "type": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a crisp metallic spacecraft console button click with a subtle clean electronic chime, brief and precise",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 0.26,
+        "bytes": 3493,
+        "mean_db": -17.7,
+        "max_db": 0.0
+      }
+    },
+    {
+      "asset": "assets/sfx/turn_chime.mp3",
+      "type": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a deep resonant sci-fi command deck chime with a gentle warm low-frequency thruster pulse",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 3.53,
+        "bytes": 42676,
+        "mean_db": -12.8,
+        "max_db": -0.2
+      }
+    },
+    {
+      "asset": "assets/sfx/module_build.mp3",
+      "type": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a heavy titanium spaceship hull module clamping into place with a pneumatic lock and brief arc weld hiss",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 3.53,
+        "bytes": 42676,
+        "mean_db": -14.2,
+        "max_db": 0.0
+      }
+    },
+    {
+      "asset": "assets/sfx/laser_fire.mp3",
+      "type": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a focused sci-fi energy beam weapon discharging a sharp crisp plasma burst",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 0.99,
+        "bytes": 12270,
+        "mean_db": -17.4,
+        "max_db": 0.0
+      }
+    },
+    {
+      "asset": "assets/sfx/railgun_fire.mp3",
+      "type": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a heavy orbital railgun cannon firing with a deep electromagnetic thump and metallic recoil",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 3.4,
+        "bytes": 41109,
+        "mean_db": -11.0,
+        "max_db": 0.0
+      }
+    },
+    {
+      "asset": "assets/sfx/mine_detonate.mp3",
+      "type": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a deep muffled space mine explosion followed by a short crackling plasma shockwave",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 3.53,
+        "bytes": 42676,
+        "mean_db": -13.8,
+        "max_db": 0.0
+      }
+    },
+    {
+      "asset": "assets/sfx/ecm_sweep.mp3",
+      "type": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of a futuristic electronic warfare radar sweep pulsing outward with a clean resonant synth hum",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 3.53,
+        "bytes": 42676,
+        "mean_db": -17.4,
+        "max_db": -2.4
+      }
+    },
+    {
+      "asset": "assets/sfx/comms_hail.mp3",
+      "type": "sfx",
+      "model": "bytedance-seed/seed-audio-1-0",
+      "prompt": "The sound of an incoming sci-fi hyperspace transmission hail with two clear warm harmonic telemetry pings",
+      "stats": {
+        "codec": "mp3",
+        "sample_rate": 44100,
+        "channels": 1,
+        "duration_s": 3.53,
+        "bytes": 42676,
+        "mean_db": -11.8,
+        "max_db": 0.0
+      }
+    }
+  ]
+}
