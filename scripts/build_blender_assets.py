@@ -15,7 +15,7 @@ import bmesh
 import bpy
 from mathutils import Euler, Matrix, Vector
 
-OUT_DIR = Path("/home/antigravity/Core/public/assets/models")
+OUT_DIR = Path(__file__).resolve().parent.parent / "public" / "assets" / "models"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 

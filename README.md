@@ -9,17 +9,20 @@ A 3D turn-based space strategy game built in TypeScript, Vite, and Three.js wher
 * **Modular Ark Hull Grid:** Balance **Economy** (adjacency bonuses), **Armor** (Bow/Port/Starboard/Stern directional protection), and **Mass** (Ark strategic crawl speed) on the exact same hull grid.
 * **Combined-Arms Strike Fleets:** 6 specialized hull classes (*Interceptor, Frigate, Aegis Sweeper, Trench Siege Cruiser, Vanguard Carrier, Ghost Runner*) with 3 swappable tech slots.
 * **Physical Stealth Espionage & Hyperspace Comms:** Pilot cloaked **Ghost Runners** directly into enemy systems to map rival Ark layouts, siphon skipped tech branches, tap harvesters, or jam smart minefields before a siege—and negotiate treaties or swap blueprints over Hyperspace Comms.
-* **Original Audio & Art:** Generated faction portraits and nebula backdrop, custom **Google Lyria** frontier & siege soundtracks, and trimmed **ByteDance Seed Audio** SFX (documented in `public/assets/MANIFEST.json`).
+* **Original Audio, 3D Models & Art:** Generated faction portraits, World-Ark hero artwork, and PBR hull textures, high-poly sculpted GLB models (`scripts/build_blender_assets.py`), custom **Google Lyria** frontier & siege soundtracks, and trimmed **ByteDance Seed Audio** SFX (audio manifest in `public/assets/MANIFEST.json`).
 
 ## Development & Self-Hosting
 
 ```bash
-npm install
+npm ci           # Install locked dependencies (or npm install)
 npm run dev      # Local dev server (http://localhost:5173)
-npm run build    # Type-checks and outputs static bundle to dist/
+npm run build    # Type-checks (tsc) and outputs static bundle to dist/
+npm run preview  # Serve dist/ locally to verify the production build
 ```
 
-Because `vite.config.ts` uses `base: './'`, the compiled `dist/` directory can be hosted directly from any static web server or subpath (Nginx, Apache, Caddy, GitHub Pages, etc.).
+Because `vite.config.ts` uses `base: './'`, the compiled `dist/` directory is completely self-contained (relative asset URLs, no backend required) and can be hosted directly from any static web server or subpath (Nginx, Apache, Caddy, GitHub Pages, etc.).
+
+A standalone, self-contained illustrated field manual is also included at `docs/manual.html` (it is not copied into `dist/` automatically and can be opened directly or published alongside the game if desired).
 
 ## Controls
 
