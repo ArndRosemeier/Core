@@ -217,11 +217,11 @@ export class GalaxyScene {
         this.dynamicGroup.add(relicRing);
       }
 
-      // Harvester range indicator on tabletop disk
+      // Harvester range indicator on tabletop disk (thin holographic ring)
       if (playerHarvesterSystems.has(sys.id)) {
         const hDisk = new THREE.Mesh(
-          new THREE.CircleGeometry(1.15, 24),
-          new THREE.MeshBasicMaterial({ color: 0x4fd1d9, transparent: true, opacity: 0.12, side: THREE.DoubleSide })
+          new THREE.RingGeometry(1.18, 1.3, 36),
+          new THREE.MeshBasicMaterial({ color: 0x4fd1d9, transparent: true, opacity: 0.34, side: THREE.DoubleSide })
         );
         hDisk.rotation.x = -Math.PI / 2;
         hDisk.position.set(sys.x, -3.36, sys.z);

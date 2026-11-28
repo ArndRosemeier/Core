@@ -5,6 +5,7 @@ import { allCombatHexes, getReachableHexes, hexDistance, hexToWorld } from '../g
 import type { CombatActionEvent, CombatHex, CombatState, GameState } from '../game/types.ts';
 import {
   buildArk3DMesh,
+  buildCombatMineMesh,
   buildShip3DMesh,
   buildSpaceEnvironment,
   createFresnelShieldMaterial,
@@ -52,18 +53,18 @@ export class CombatScene {
 
   constructor(canvas: HTMLCanvasElement, aspect: number, onHexClick: (hex: CombatHex) => void) {
     this.onHexClick = onHexClick;
-    this.camera = new THREE.PerspectiveCamera(44, aspect, 0.1, 500);
-    this.camera.position.set(0, 22, 20);
+    this.camera = new THREE.PerspectiveCamera(42, aspect, 0.1, 500);
+    this.camera.position.set(0, 17.5, 18.2);
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
-    this.controls.minDistance = 10;
-    this.controls.maxDistance = 42;
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = 40;
     this.controls.maxPolarAngle = Math.PI * 0.45;
     this.controls.enabled = false;
 
-    buildSpaceEnvironment(this.scene, 1400);
+    buildSpaceEnvironment(this.scene, 2400);
     this.scene.add(this.hexGroup);
     this.scene.add(this.unitGroup);
     this.scene.add(this.vfxGroup);
@@ -75,7 +76,7 @@ export class CombatScene {
 
   public resetCamera(): void {
     this.controls.target.set(0, 0, 0);
-    this.camera.position.set(0, 22, 20);
+    this.camera.position.set(0, 17.5, 18.2);
     this.controls.update();
   }
 
@@ -99,27 +100,27 @@ export class CombatScene {
     const hexSize = 2.05;
     const hexes = allCombatHexes(combat.radius);
 
-    // 1. Render crisp 2.5D Hex Board
+    // 1. Sleek whisper-thin holographic 2.5D Hex Board (never obscures the high-poly Blender ships!)
     for (const h of hexes) {
       const pos = hexToWorld(h.q, h.r, hexSize);
       const key = `${h.q},${h.r}`;
       const occ = combat.units.find((u) => u.hp > 0 && !u.retreated && u.q === h.q && u.r === h.r);
 
-      let fillCol = 0x162230;
-      let fillOp = 0.16;
-      let edgeCol = 0x35536b;
-      let edgeOp = 0.42;
+      let fillCol = 0x0e1824;
+      let fillOp = 0.03;
+      let edgeCol = 0x2d4860;
+      let edgeOp = 0.22;
 
       if (selected && selected.q === h.q && selected.r === h.r) {
         fillCol = 0xf5c663;
-        fillOp = 0.34;
+        fillOp = 0.14;
         edgeCol = 0xf5c663;
-        edgeOp = 0.95;
+        edgeOp = 0.92;
       } else if (reachableSet.has(key)) {
         fillCol = 0x4fd1d9;
-        fillOp = 0.24;
+        fillOp = 0.075;
         edgeCol = 0x4fd1d9;
-        edgeOp = 0.85;
+        edgeOp = 0.62;
       } else if (
         selected &&
         selected.factionId === playerId &&
@@ -129,24 +130,25 @@ export class CombatScene {
         hexDistance(selected, occ) <= selected.range
       ) {
         fillCol = 0xe8644a;
-        fillOp = 0.32;
-        edgeCol = 0xf5a65b;
+        fillOp = 0.14;
+        edgeCol = 0xf59d56;
         edgeOp = 0.95;
       } else if (occ && occ.kind === 'mine') {
         fillCol = 0xd9534f;
-        fillOp = 0.18;
+        fillOp = 0.06;
         edgeCol = 0xd9534f;
-        edgeOp = 0.65;
+        edgeOp = 0.45;
       }
 
-      const tileGeo = new THREE.CylinderGeometry(hexSize * 0.94, hexSize * 0.94, 0.05, 6);
+      const tileGeo = new THREE.CylinderGeometry(hexSize * 0.95, hexSize * 0.95, 0.02, 6);
       const tileMat = new THREE.MeshBasicMaterial({
         color: fillCol,
         transparent: true,
         opacity: fillOp,
+        depthWrite: false,
       });
       const tile = new THREE.Mesh(tileGeo, tileMat);
-      tile.position.set(pos.x, -0.04, pos.z);
+      tile.position.set(pos.x, -0.05, pos.z);
       tile.userData = { q: h.q, r: h.r };
       this.hexGroup.add(tile);
       this.hexPickMeshes.push(tile);
@@ -160,7 +162,7 @@ export class CombatScene {
       this.hexGroup.add(line);
     }
 
-    // 2. Render 3D Arks, Strike Fleet Ships, and Individual Autonomous Smart Mines
+    // 2. Render Sculpted High-Poly Blender World-Arks, Strike Fleet Warships, and Autonomous Smart Mines
     for (const unit of combat.units) {
       if (unit.hp <= 0 || unit.retreated) continue;
       const pos = hexToWorld(unit.q, unit.r, hexSize);
@@ -169,28 +171,28 @@ export class CombatScene {
       if (unit.kind === 'ark') {
         const arkData = unit.sourceArkId ? state.arks.find((a) => a.id === unit.sourceArkId) : null;
         const arkMesh = arkData
-          ? buildArk3DMesh(arkData, fCol, 0.48)
+          ? buildArk3DMesh(arkData, fCol, 0.46)
           : new THREE.Mesh(
               new THREE.OctahedronGeometry(1.5, 1),
               new THREE.MeshStandardMaterial({ color: fCol, metalness: 0.7, roughness: 0.3 })
             );
-        arkMesh.position.set(pos.x, 0.35, pos.z);
+        arkMesh.position.set(pos.x, 0.48, pos.z);
         arkMesh.rotation.y = -(unit.facing * Math.PI) / 3 + Math.PI / 2;
         this.unitGroup.add(arkMesh);
 
         // Volumetric GLSL Fresnel energy shield dome around shielded Ark
         if (unit.shields > 0) {
           const shieldMat = createFresnelShieldMaterial(0x4fd1d9);
-          const dome = new THREE.Mesh(new THREE.SphereGeometry(2.05, 28, 20), shieldMat);
-          dome.scale.set(1, 0.58, 1);
-          dome.position.set(pos.x, 0.45, pos.z);
+          const dome = new THREE.Mesh(new THREE.SphereGeometry(2.15, 32, 22), shieldMat);
+          dome.scale.set(1, 0.56, 1);
+          dome.position.set(pos.x, 0.52, pos.z);
           dome.userData = { isShieldDome: true, shaderMat: shieldMat };
           this.unitGroup.add(dome);
         }
       } else if (unit.kind === 'ship') {
         const shipMesh = buildShip3DMesh(unit.shipClassId ?? 'frigate', fCol);
-        shipMesh.scale.setScalar(1.05);
-        shipMesh.position.set(pos.x, 0.45, pos.z);
+        shipMesh.scale.setScalar(1.32);
+        shipMesh.position.set(pos.x, 0.55, pos.z);
         shipMesh.rotation.y = -(unit.facing * Math.PI) / 3 + Math.PI / 2;
         shipMesh.userData = { bobPhase: unit.q * 0.7 + unit.r * 1.1 };
         this.unitGroup.add(shipMesh);
@@ -203,22 +205,15 @@ export class CombatScene {
               : unit.mineDoctrine === 'mimic'
                 ? 0x9cb4c9
                 : 0xe8644a;
-        const mineGrp = new THREE.Group();
-        const body = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.42, 0),
-          new THREE.MeshStandardMaterial({ color: 0x1d2633, metalness: 0.85, roughness: 0.3 })
-        );
-        const core = new THREE.Mesh(
-          new THREE.SphereGeometry(0.24, 10, 10),
-          new THREE.MeshStandardMaterial({ color: mCol, emissive: mCol, emissiveIntensity: 1.8 })
-        );
+        const mineGrp = buildCombatMineMesh(unit.mineDoctrine ?? 'hunter', 1.3);
         const aura = new THREE.Mesh(
-          new THREE.RingGeometry(0.55, 0.68, 20),
-          new THREE.MeshBasicMaterial({ color: mCol, side: THREE.DoubleSide, transparent: true, opacity: 0.55 })
+          new THREE.RingGeometry(0.68, 0.76, 32),
+          new THREE.MeshBasicMaterial({ color: mCol, side: THREE.DoubleSide, transparent: true, opacity: 0.42 })
         );
         aura.rotation.x = -Math.PI / 2;
-        mineGrp.add(body, core, aura);
-        mineGrp.position.set(pos.x, 0.42, pos.z);
+        aura.position.y = -0.3;
+        mineGrp.add(aura);
+        mineGrp.position.set(pos.x, 0.52, pos.z);
         mineGrp.userData = { isMine: true, bobPhase: unit.q + unit.r * 1.3 };
         this.unitGroup.add(mineGrp);
       }

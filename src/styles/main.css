@@ -323,7 +323,7 @@ body,
   flex-direction: column;
   gap: 9px;
   margin-top: 6px;
-  width: 286px;
+  width: 322px;
 }
 
 .title-menu .btn {
@@ -583,6 +583,7 @@ body,
   left: 14px;
   bottom: 14px;
   width: 318px;
+  z-index: 16;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -596,6 +597,7 @@ body,
   right: 14px;
   width: 286px;
   max-height: calc(100vh - 96px);
+  z-index: 16;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -896,6 +898,7 @@ body,
   left: 14px;
   bottom: 14px;
   width: 340px;
+  z-index: 16;
   padding: 14px;
   display: flex;
   flex-direction: column;
@@ -907,6 +910,7 @@ body,
   right: 14px;
   bottom: 14px;
   width: 320px;
+  z-index: 16;
   padding: 14px;
   display: flex;
   flex-direction: column;

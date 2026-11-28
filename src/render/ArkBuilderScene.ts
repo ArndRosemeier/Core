@@ -84,36 +84,47 @@ export class ArkBuilderScene {
       );
     }
 
-    // 4. Interactive 3D Hull Grid Sockets (clickable right on the 3D hull!)
+    // 4. Delicate wireframe 3D Hull Grid Sockets (clickable right on the 3D hull without ugly checkerboard fill!)
     for (let y = 0; y < ark.gridSize; y++) {
       for (let x = 0; x < ark.gridSize; x++) {
         const occupied = ark.modules.some((m) => m.x === x && m.y === y);
         const canPlace = selectedBuildDefId ? canPlaceModuleAt(ark, x, y, selectedBuildDefId).ok : false;
         if (!occupied && !canPlace) continue;
 
+        const padGeo = new THREE.PlaneGeometry(cellSize * 0.88, cellSize * 0.88);
         const mat = new THREE.MeshBasicMaterial({
-          color: canPlace ? 0x4fd1d9 : 0xffffff,
+          color: 0x4fd1d9,
           transparent: true,
-          opacity: canPlace ? 0.24 : 0.0,
+          opacity: canPlace ? 0.05 : 0.0,
           side: THREE.DoubleSide,
         });
-        const pad = new THREE.Mesh(new THREE.PlaneGeometry(cellSize * 0.88, cellSize * 0.88), mat);
+        const pad = new THREE.Mesh(padGeo, mat);
         pad.rotation.x = -Math.PI / 2;
-        pad.position.set((x - half) * cellSize, occupied ? 0.16 : 0.04, (y - half) * cellSize);
+        pad.position.set((x - half) * cellSize, occupied ? 0.16 : 0.05, (y - half) * cellSize);
         pad.userData = { gridX: x, gridY: y, canPlace };
         this.arkContainer.add(pad);
         this.socketMeshes.push(pad);
+
+        if (canPlace) {
+          const wire = new THREE.LineSegments(
+            new THREE.EdgesGeometry(padGeo),
+            new THREE.LineBasicMaterial({ color: 0x4fd1d9, transparent: true, opacity: 0.45 })
+          );
+          wire.rotation.x = -Math.PI / 2;
+          wire.position.set((x - half) * cellSize, 0.06, (y - half) * cellSize);
+          this.arkContainer.add(wire);
+        }
       }
     }
 
-    // 5. Bow / Stern directional reference chevron (y=0 is BOW / -Z)
-    const bowChevron = new THREE.Mesh(
-      new THREE.ConeGeometry(0.42, 0.95, 3),
-      new THREE.MeshBasicMaterial({ color: 0xf5c663, transparent: true, opacity: 0.72 })
+    // 5. Sleek holographic bow arc indicator (y=0 is BOW / -Z)
+    const bowArc = new THREE.Mesh(
+      new THREE.RingGeometry(orbitR - 0.14, orbitR - 0.04, 24, 1, -Math.PI * 0.65, Math.PI * 0.3),
+      new THREE.MeshBasicMaterial({ color: 0xf5c663, side: THREE.DoubleSide, transparent: true, opacity: 0.72 })
     );
-    bowChevron.rotation.x = -Math.PI / 2;
-    bowChevron.position.set(0, 0.1, -(half + 1.15) * cellSize);
-    this.arkContainer.add(bowChevron);
+    bowArc.rotation.x = -Math.PI / 2;
+    bowArc.position.y = 0.04;
+    this.arkContainer.add(bowArc);
   }
 
   public onPointerMove(ndcX: number, ndcY: number): { x: number; y: number } | null {
@@ -122,7 +133,7 @@ export class ArkBuilderScene {
 
     if (this.hoveredSocket) {
       const mat = this.hoveredSocket.material as THREE.MeshBasicMaterial;
-      mat.opacity = this.hoveredSocket.userData.canPlace ? 0.24 : 0.0;
+      mat.opacity = this.hoveredSocket.userData.canPlace ? 0.05 : 0.0;
       this.hoveredSocket = null;
     }
 
@@ -130,7 +141,7 @@ export class ArkBuilderScene {
       const m = hits[0].object as THREE.Mesh;
       this.hoveredSocket = m;
       const mat = m.material as THREE.MeshBasicMaterial;
-      mat.opacity = m.userData.canPlace ? 0.62 : 0.18;
+      mat.opacity = m.userData.canPlace ? 0.28 : 0.14;
       return { x: m.userData.gridX as number, y: m.userData.gridY as number };
     }
     return null;

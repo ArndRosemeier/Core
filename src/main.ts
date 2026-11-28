@@ -30,6 +30,7 @@ import {
 } from './game/engine/turnEngine.ts';
 import type { CampaignSettings, CombatHex, GameState, MineDoctrine, ShipClassId } from './game/types.ts';
 import { SceneManager, type ViewMode } from './render/SceneManager.ts';
+import { modelLibrary } from './render/ModelLibrary.ts';
 import type { TitleHotspot } from './render/TitleScene.ts';
 import { renderArkBayHud, renderCombatHud, renderGalaxyHud, renderTitleHud, type HudCallbacks } from './ui/hud.ts';
 import {
@@ -98,6 +99,11 @@ class CoreGameApp {
 
     this.bindKeyboardShortcuts();
     this.enterTitleMode();
+    void modelLibrary.preload().then(() => {
+      if (this.sceneManager.getMode() !== 'title') {
+        this.refreshActiveView();
+      }
+    });
   }
 
   private bindKeyboardShortcuts(): void {
@@ -645,7 +651,9 @@ class CoreGameApp {
     } else if (mode === 'combat') {
       const host = this.uiLayer.querySelector('#combat-badges-layer');
       if (!host) return;
-      const badges = this.sceneManager.combatScene.getProjectedUnitBadges(width, height);
+      const badges = this.sceneManager.combatScene
+        .getProjectedUnitBadges(width, height)
+        .filter((b) => b.kind !== 'mine');
       const activeIds = new Set<string>();
       for (const b of badges) {
         activeIds.add(b.uid);
