@@ -25,7 +25,11 @@ export function loadGameState(): GameState | null {
 }
 
 export function hasSavedGame(): boolean {
-  return localStorage.getItem(SAVE_KEY) !== null;
+  try {
+    return localStorage.getItem(SAVE_KEY) !== null;
+  } catch {
+    return false;
+  }
 }
 
 export function createQuickSiegeSkirmish(settings?: Partial<CampaignSettings>): GameState {
