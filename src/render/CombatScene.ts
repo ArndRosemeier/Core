@@ -3,7 +3,12 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { FACTIONS } from '../game/data/factions.ts';
 import { allCombatHexes, getReachableHexes, hexDistance, hexToWorld } from '../game/engine/combatEngine.ts';
 import type { CombatActionEvent, CombatHex, CombatState, GameState } from '../game/types.ts';
-import { buildArk3DMesh, buildShip3DMesh, buildSpaceEnvironment } from './ProceduralMeshes.ts';
+import {
+  buildArk3DMesh,
+  buildShip3DMesh,
+  buildSpaceEnvironment,
+  createFresnelShieldMaterial,
+} from './ProceduralMeshes.ts';
 
 interface ActiveVfx {
   obj: THREE.Object3D;
@@ -173,15 +178,14 @@ export class CombatScene {
         arkMesh.rotation.y = -(unit.facing * Math.PI) / 3 + Math.PI / 2;
         this.unitGroup.add(arkMesh);
 
-        // Directional shield ring around Ark
+        // Volumetric GLSL Fresnel energy shield dome around shielded Ark
         if (unit.shields > 0) {
-          const sRing = new THREE.Mesh(
-            new THREE.RingGeometry(1.85, 2.02, 36),
-            new THREE.MeshBasicMaterial({ color: 0x4fd1d9, side: THREE.DoubleSide, transparent: true, opacity: 0.5 })
-          );
-          sRing.rotation.x = -Math.PI / 2;
-          sRing.position.set(pos.x, 0.15, pos.z);
-          this.unitGroup.add(sRing);
+          const shieldMat = createFresnelShieldMaterial(0x4fd1d9);
+          const dome = new THREE.Mesh(new THREE.SphereGeometry(2.05, 28, 20), shieldMat);
+          dome.scale.set(1, 0.58, 1);
+          dome.position.set(pos.x, 0.45, pos.z);
+          dome.userData = { isShieldDome: true, shaderMat: shieldMat };
+          this.unitGroup.add(dome);
         }
       } else if (unit.kind === 'ship') {
         const shipMesh = buildShip3DMesh(unit.shipClassId ?? 'frigate', fCol);
@@ -322,7 +326,9 @@ export class CombatScene {
 
     for (const child of this.unitGroup.children) {
       const u = child.userData;
-      if (u.isMine) {
+      if (u.isShieldDome && u.shaderMat) {
+        (u.shaderMat as THREE.ShaderMaterial).uniforms.uTime.value = elapsed;
+      } else if (u.isMine) {
         child.rotation.y = elapsed * 1.8 + (u.bobPhase as number);
         child.position.y = 0.42 + Math.sin(elapsed * 2.4 + (u.bobPhase as number)) * 0.14;
       } else if (typeof u.bobPhase === 'number') {

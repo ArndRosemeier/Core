@@ -4,7 +4,15 @@ import { FACTIONS } from '../game/data/factions.ts';
 import { computeArkStats } from '../game/engine/arkGrid.ts';
 import { getSystemsWithinJumps } from '../game/engine/galaxyGen.ts';
 import type { GameState, StarSystem } from '../game/types.ts';
-import { animateMineSwarm, buildArk3DMesh, buildMineSwarmGroup, buildShip3DMesh, buildSpaceEnvironment } from './ProceduralMeshes.ts';
+import {
+  animateMineSwarm,
+  buildArk3DMesh,
+  buildMineSwarmGroup,
+  buildShip3DMesh,
+  buildSpaceEnvironment,
+  createSolarStarMaterial,
+  getHullTextures,
+} from './ProceduralMeshes.ts';
 
 export interface ProjectedStarLabel {
   id: string;
@@ -27,6 +35,7 @@ export class GalaxyScene {
 
   private dynamicGroup = new THREE.Group();
   private starPickMeshes: THREE.Mesh[] = [];
+  private starShaders: THREE.ShaderMaterial[] = [];
   private mineSwarms: THREE.Group[] = [];
   private selectionRing: THREE.Mesh;
   private hoverRing: THREE.Mesh;
@@ -58,7 +67,7 @@ export class GalaxyScene {
     this.controls.minPolarAngle = 0.2;
     this.controls.enabled = false;
 
-    buildSpaceEnvironment(this.scene, 1600);
+    buildSpaceEnvironment(this.scene, 2400);
 
     // Subtle galactic tabletop reference disk (2.5D shallow-relief readability)
     const diskRingRadii = [12, 24, 36, 48];
@@ -111,7 +120,9 @@ export class GalaxyScene {
       this.dynamicGroup.remove(this.dynamicGroup.children[0]);
     }
     this.starPickMeshes = [];
+    this.starShaders = [];
     this.mineSwarms = [];
+    const tex = getHullTextures();
 
     const byId = new Map(state.systems.map((s) => [s.id, s]));
     const playerId = state.settings.playerFaction;
@@ -143,23 +154,30 @@ export class GalaxyScene {
       reach.forEach((id) => playerHarvesterSystems.add(id));
     }
 
-    // 3. Render Star Systems
+    // 3. Render Animated GLSL Solar-Plasma Star Systems + Coronas
     const dropPositions: number[] = [];
     for (const sys of state.systems) {
       const explored = sys.exploredBy.includes(playerId);
-      const starCol = new THREE.Color(sys.starColor);
+      const starMat = createSolarStarMaterial(sys.starColor);
+      this.starShaders.push(starMat);
 
-      const starMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(sys.starSize * 0.72, 18, 14),
-        new THREE.MeshStandardMaterial({
-          color: starCol,
-          emissive: starCol,
-          emissiveIntensity: explored ? 1.5 : 0.65,
-          roughness: 0.25,
-        })
-      );
+      const starMesh = new THREE.Mesh(new THREE.SphereGeometry(sys.starSize * 0.72, 24, 18), starMat);
       starMesh.position.set(sys.x, sys.y, sys.z);
       this.dynamicGroup.add(starMesh);
+
+      const corona = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: tex.glowSprite,
+          color: new THREE.Color(sys.starColor),
+          transparent: true,
+          opacity: explored ? 0.65 : 0.35,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      corona.position.set(sys.x, sys.y, sys.z);
+      corona.scale.setScalar(sys.starSize * 3.8);
+      this.dynamicGroup.add(corona);
 
       // Generous invisible click sphere
       const pick = new THREE.Mesh(
@@ -373,6 +391,9 @@ export class GalaxyScene {
 
   public update(_dt: number, elapsed: number): void {
     this.controls.update();
+    for (const sh of this.starShaders) {
+      sh.uniforms.uTime.value = elapsed;
+    }
     if (this.selectionRing.visible) {
       this.selectionRing.rotation.z = elapsed * 0.65;
     }

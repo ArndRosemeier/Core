@@ -57,40 +57,67 @@ export function renderTitleHud(container: HTMLElement, isMuted: boolean, cb: Hud
         <button class="btn btn-sm" id="btn-title-codex">CODEX</button>
       </div>
 
-      <div id="title-hotspots-layer" style="position:fixed;inset:0;pointer-events:none;"></div>
+      <div id="title-hotspots-layer" style="position:fixed;inset:0;pointer-events:none;z-index:12;"></div>
 
       <div class="title-hero">
-        <div class="title-eyebrow">3D TURN-BASED LIVING ARK STRATEGY</div>
-        <h1 class="title-logo">CORE</h1>
+        <div class="title-eyebrow">LIVING ARKS OF THE SHATTERED FRONTIER</div>
+
+        <h1 class="sr-only">CORE</h1>
+        <svg class="title-wordmark-svg" viewBox="0 0 420 92" aria-hidden="true">
+          <defs>
+            <linearGradient id="coreGold" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#fff4d6" />
+              <stop offset="48%" stop-color="#e9c171" />
+              <stop offset="100%" stop-color="#9e6d24" />
+            </linearGradient>
+            <linearGradient id="coreSteel" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#f7fbff" />
+              <stop offset="55%" stop-color="#c3d0de" />
+              <stop offset="100%" stop-color="#6e8094" />
+            </linearGradient>
+          </defs>
+          <!-- C -->
+          <path d="M 74 18 L 28 18 L 14 32 L 14 60 L 28 74 L 74 74 L 74 62 L 34 62 L 26 54 L 26 38 L 34 30 L 74 30 Z" fill="url(#coreSteel)" />
+          <!-- O with sculpted concentric Core ring -->
+          <path d="M 122 18 L 166 18 L 180 32 L 180 60 L 166 74 L 122 74 L 108 60 L 108 32 Z M 128 30 L 120 38 L 120 54 L 128 62 L 160 62 L 168 54 L 168 38 L 160 30 Z" fill="url(#coreGold)" />
+          <circle cx="144" cy="46" r="10" fill="none" stroke="#ffd884" stroke-width="2.5" opacity="0.9" />
+          <circle cx="144" cy="46" r="4" fill="#fff2cc" />
+          <!-- R -->
+          <path d="M 218 18 L 274 18 L 286 30 L 286 44 L 274 54 L 264 54 L 288 74 L 270 74 L 248 54 L 230 54 L 230 74 L 218 74 Z M 230 30 L 230 43 L 268 43 L 274 38 L 274 35 L 268 30 Z" fill="url(#coreSteel)" />
+          <!-- E -->
+          <path d="M 326 18 L 392 18 L 392 30 L 338 30 L 338 40 L 380 40 L 380 51 L 338 51 L 338 62 L 392 62 L 392 74 L 326 74 Z" fill="url(#coreSteel)" />
+          <line x1="14" y1="86" x2="392" y2="86" stroke="url(#coreGold)" stroke-width="1.2" opacity="0.55" />
+        </svg>
+
         <p class="title-tagline">
-          Command colossal modular World-Arks across the Shattered Frontier. Wrap your city-hull in intelligent minefields, deploy cloaked Ghost Runners, and break rival bastions with combined-arms fleets.
+          Command colossal modular World-Arks across a ruined frontier. Wrap your mobile city in autonomous smart minefields, infiltrate rivals with cloaked Ghost Runners, and shatter rival bastions.
         </p>
 
         <div class="title-menu">
           <button class="btn btn-primary" id="btn-title-new">
             <span>NEW CAMPAIGN</span>
-            <span class="mono" style="font-size:11px;">START</span>
+            <span class="mono" style="font-size:11px;letter-spacing:0.12em;">LAUNCH</span>
           </button>
           ${
             canContinue
               ? `<button class="btn btn-cyan" id="btn-title-continue">
                   <span>CONTINUE CAMPAIGN</span>
-                  <span class="mono" style="font-size:11px;">LOAD</span>
+                  <span class="mono" style="font-size:11px;letter-spacing:0.12em;">RESUME</span>
                 </button>`
               : ''
           }
           <button class="btn" id="btn-title-skirmish">
             <span>3D ARK SIEGE SANDBOX</span>
-            <span class="mono" style="font-size:11px;">PLAY</span>
+            <span class="mono" style="font-size:11px;letter-spacing:0.12em;">ENGAGE</span>
           </button>
           <button class="btn" id="btn-title-codex-main">
             <span>FRONTIER CODEX</span>
-            <span class="mono" style="font-size:11px;">LORE</span>
+            <span class="mono" style="font-size:11px;letter-spacing:0.12em;">INTEL</span>
           </button>
         </div>
 
         <div class="title-footer-hint">
-          CLICK THE 3D WORLD-ARK OR HOTSPOTS TO INTERACT · ORIGINAL LYRIA SOUNDTRACK
+          CLICK THE WORLD-ARK OR TACTICAL RETICLES TO EXPLORE · ORIGINAL LYRIA SCORE
         </div>
       </div>
     </div>

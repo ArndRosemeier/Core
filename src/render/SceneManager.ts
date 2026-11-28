@@ -7,6 +7,7 @@ import type { Ark, CombatHex, CombatState, FactionState, GameState } from '../ga
 import { ArkBuilderScene } from './ArkBuilderScene.ts';
 import { CombatScene } from './CombatScene.ts';
 import { GalaxyScene } from './GalaxyScene.ts';
+import { createSpaceEnvironmentMap } from './ProceduralMeshes.ts';
 import { TitleScene, type TitleHotspot } from './TitleScene.ts';
 
 export type ViewMode = 'title' | 'galaxy' | 'ark' | 'combat';
@@ -47,20 +48,34 @@ export class SceneManager {
     const h = window.innerHeight;
     const aspect = w / Math.max(1, h);
 
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(w, h);
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.15;
+
+    const envMap = createSpaceEnvironmentMap(this.renderer);
 
     this.titleScene = new TitleScene(aspect, callbacks.onTitleHotspot, callbacks.onTitlePulse);
     this.galaxyScene = new GalaxyScene(canvas, aspect, callbacks.onSelectSystem, callbacks.onRightClickSystem);
     this.arkScene = new ArkBuilderScene(canvas, aspect, callbacks.onArkCellClick);
     this.combatScene = new CombatScene(canvas, aspect, callbacks.onCombatHexClick);
 
+    this.galaxyScene.scene.environment = envMap;
+    this.arkScene.scene.environment = envMap;
+    this.combatScene.scene.environment = envMap;
+
     this.composer = new EffectComposer(this.renderer);
-    this.renderPass = new RenderPass(this.titleScene.scene, this.titleScene.camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.42, 0.55, 0.72);
+    this.renderPass = new RenderPass(this.galaxyScene.scene, this.galaxyScene.camera);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.36, 0.5, 0.78);
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -125,10 +140,12 @@ export class SceneManager {
     this.arkScene.setEnabled(mode === 'ark');
     this.combatScene.setEnabled(mode === 'combat');
 
-    const active = this.getActiveSceneAndCamera();
-    this.renderPass.scene = active.scene;
-    this.renderPass.camera = active.camera;
-    this.bloomPass.strength = mode === 'title' ? 0.52 : mode === 'combat' ? 0.48 : 0.36;
+    if (mode !== 'title') {
+      const active = this.getActiveSceneAndCamera();
+      this.renderPass.scene = active.scene;
+      this.renderPass.camera = active.camera;
+      this.bloomPass.strength = mode === 'combat' ? 0.42 : 0.32;
+    }
   }
 
   public getMode(): ViewMode {
@@ -147,7 +164,7 @@ export class SceneManager {
     this.combatScene.syncCombat(state, combat);
   }
 
-  private getActiveSceneAndCamera(): { scene: THREE.Scene; camera: THREE.PerspectiveCamera } {
+  private getActiveSceneAndCamera(): { scene: THREE.Scene; camera: THREE.PerspectiveCamera | THREE.OrthographicCamera } {
     switch (this.mode) {
       case 'title':
         return { scene: this.titleScene.scene, camera: this.titleScene.camera };
@@ -178,12 +195,17 @@ export class SceneManager {
       const dt = Math.min(0.05, this.clock.getDelta());
       const elapsed = this.clock.elapsedTime;
 
-      if (this.mode === 'title') this.titleScene.update(dt, elapsed);
-      else if (this.mode === 'galaxy') this.galaxyScene.update(dt, elapsed);
-      else if (this.mode === 'ark') this.arkScene.update(dt, elapsed);
-      else if (this.mode === 'combat') this.combatScene.update(dt, elapsed);
-
-      this.composer.render();
+      if (this.mode === 'title') {
+        this.titleScene.update(dt, elapsed);
+        this.renderer.setClearColor(0x000000, 0);
+        this.renderer.clear();
+        this.renderer.render(this.titleScene.scene, this.titleScene.camera);
+      } else {
+        if (this.mode === 'galaxy') this.galaxyScene.update(dt, elapsed);
+        else if (this.mode === 'ark') this.arkScene.update(dt, elapsed);
+        else if (this.mode === 'combat') this.combatScene.update(dt, elapsed);
+        this.composer.render();
+      }
       this.callbacks.onFrameHudSync(this.mode, window.innerWidth, window.innerHeight);
     };
     tick();

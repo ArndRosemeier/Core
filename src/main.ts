@@ -1,4 +1,5 @@
 import './styles/main.css';
+import { resolveAssetUrl } from './assetsResolver.ts';
 import { audioManager } from './audio/AudioManager.ts';
 import { ARK_MODULES } from './game/data/modules.ts';
 import { FACTIONS } from './game/data/factions.ts';
@@ -43,6 +44,8 @@ import {
 } from './ui/modals.ts';
 
 class CoreGameApp {
+  private titleBackdropLayer: HTMLElement;
+  private titleArtImg: HTMLImageElement | null = null;
   private uiLayer: HTMLElement;
   private modalLayer: HTMLElement;
   private toastLayer: HTMLElement;
@@ -64,6 +67,7 @@ class CoreGameApp {
   private combatBadgeEls = new Map<string, HTMLElement>();
 
   constructor() {
+    this.titleBackdropLayer = document.querySelector<HTMLElement>('#title-backdrop-layer')!;
     const canvas = document.querySelector<HTMLCanvasElement>('#webgl-canvas')!;
     this.uiLayer = document.querySelector<HTMLElement>('#ui-layer')!;
     this.modalLayer = document.querySelector<HTMLElement>('#modal-layer')!;
@@ -384,6 +388,15 @@ class CoreGameApp {
   private enterTitleMode(): void {
     this.closeModal();
     this.clearOverlayPools();
+    this.titleBackdropLayer.style.display = 'block';
+    if (!this.titleArtImg) {
+      const img = document.createElement('img');
+      img.src = resolveAssetUrl('./assets/img/title_ark_hero.jpg');
+      img.alt = 'World-Ark Fortress';
+      this.titleBackdropLayer.innerHTML = '';
+      this.titleBackdropLayer.appendChild(img);
+      this.titleArtImg = img;
+    }
     this.sceneManager.setMode('title');
     audioManager.setMusic('frontier');
     renderTitleHud(this.uiLayer, audioManager.isMuted(), this.hudCallbacks);
@@ -402,6 +415,7 @@ class CoreGameApp {
 
   private switchView(view: 'galaxy' | 'ark'): void {
     if (!this.state) return;
+    this.titleBackdropLayer.style.display = 'none';
     this.clearOverlayPools();
     this.sceneManager.setMode(view);
     audioManager.setMusic('frontier');
@@ -411,6 +425,7 @@ class CoreGameApp {
   private enterCombatMode(): void {
     if (!this.state?.activeCombat) return;
     this.closeModal();
+    this.titleBackdropLayer.style.display = 'none';
     this.clearOverlayPools();
     this.sceneManager.setMode('combat');
     this.sceneManager.combatScene.resetCamera();
@@ -566,6 +581,10 @@ class CoreGameApp {
 
   private syncProjectedOverlays(mode: ViewMode, width: number, height: number): void {
     if (mode === 'title') {
+      if (this.titleArtImg) {
+        const p = this.sceneManager.titleScene.getParallaxOffset();
+        this.titleArtImg.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, 0) scale(1.04)`;
+      }
       const host = this.uiLayer.querySelector('#title-hotspots-layer');
       if (!host) return;
       const projected = this.sceneManager.titleScene.getProjectedHotspots(width, height);
@@ -575,8 +594,15 @@ class CoreGameApp {
         let el = this.titleHotspotEls.get(h.id);
         if (!el) {
           el = document.createElement('div');
-          el.className = 'hotspot-pin';
-          el.innerHTML = `<span class="hotspot-dot"></span><div class="hotspot-text"><span class="hotspot-label">${h.label}</span><span class="hotspot-sub">${h.sublabel}</span></div>`;
+          el.className = `reticle-pin ${h.accent === 'cyan' ? 'cyan' : ''}`;
+          el.innerHTML = `
+            <span class="reticle-ring"><span class="reticle-core"></span></span>
+            <span class="reticle-stem"></span>
+            <div class="reticle-tag">
+              <span class="hotspot-label">${h.label}</span>
+              <span class="hotspot-sub">${h.sublabel}</span>
+            </div>
+          `;
           el.onclick = () => this.handleTitleHotspot(h.id);
           host.appendChild(el);
           this.titleHotspotEls.set(h.id, el);
