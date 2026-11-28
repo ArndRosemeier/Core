@@ -508,15 +508,15 @@ class CoreGameApp {
     const inCombat = Boolean(this.state.activeCombat);
     const baseMs = inCombat
       ? this.demoState.speed === 1
-        ? 980
+        ? 1480
         : this.demoState.speed === 2
-          ? 560
-          : 310
+          ? 840
+          : 440
       : this.demoState.speed === 1
-        ? 1700
+        ? 1750
         : this.demoState.speed === 2
-          ? 900
-          : 440;
+          ? 920
+          : 460;
 
     this.demoTimerId = window.setTimeout(() => {
       this.demoTimerId = null;

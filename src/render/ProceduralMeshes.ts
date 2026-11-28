@@ -11,10 +11,189 @@ interface HullTexturePack {
   cityBump: THREE.Texture;
   starSprite: THREE.CanvasTexture;
   glowSprite: THREE.CanvasTexture;
+  fireballTex: THREE.CanvasTexture;
+  smokeTex: THREE.CanvasTexture;
+  flareTex: THREE.CanvasTexture;
 }
 
 let cachedPack: HullTexturePack | null = null;
 const loader = new THREE.TextureLoader();
+
+function hash2D(ix: number, iy: number, seed: number): number {
+  let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function valueNoise2D(x: number, y: number, seed: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hash2D(ix, iy, seed);
+  const b = hash2D(ix + 1, iy, seed);
+  const c = hash2D(ix, iy + 1, seed);
+  const d = hash2D(ix + 1, iy + 1, seed);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
+function fbm2D(x: number, y: number, seed: number, octaves = 5): number {
+  let v = 0;
+  let amp = 0.5;
+  let freq = 1;
+  for (let i = 0; i < octaves; i++) {
+    v += amp * valueNoise2D(x * freq, y * freq, seed + i * 31);
+    freq *= 2.08;
+    amp *= 0.5;
+  }
+  return v;
+}
+
+/** High-contrast turbulent plasma fireball plume (jagged billow tongues + bright filament core, never a flat circle) */
+function createTurbulentFireballTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let py = 0; py < size; py++) {
+    const ny = (py / size) * 2 - 1;
+    for (let px = 0; px < size; px++) {
+      const nx = (px / size) * 2 - 1;
+      const r = Math.hypot(nx, ny);
+      const idx = (py * size + px) * 4;
+      if (r >= 1.0) {
+        data[idx + 3] = 0;
+        continue;
+      }
+
+      // Domain-warped fractal turbulence for realistic rolling plasma tongues
+      const wx = fbm2D(nx * 2.6 + 4.1, ny * 2.6 + 1.7, 17, 4);
+      const wy = fbm2D(nx * 2.6 + 8.3, ny * 2.6 + 5.9, 43, 4);
+      const turb = fbm2D(nx * 3.4 + wx * 1.4, ny * 3.4 + wy * 1.4, 91, 5);
+      const ridge = 1.0 - Math.abs(turb * 2.0 - 1.0);
+
+      // Irregular radial mask eaten away by turbulence
+      const radial = Math.max(0, 1.0 - r * (0.85 + 0.52 * (1.0 - turb)));
+      const density = Math.pow(radial, 1.35) * (0.48 + 0.72 * ridge);
+      const hot = Math.min(1, Math.pow(density, 1.15) * 1.65);
+
+      // Keep RGB clean high-contrast white/warm gradient so SpriteMaterial.color tints cleanly
+      const lum = Math.min(255, Math.round((0.55 + 0.45 * ridge) * 255));
+      data[idx] = lum;
+      data[idx + 1] = Math.min(255, Math.round(lum * (0.74 + 0.26 * hot)));
+      data[idx + 2] = Math.min(255, Math.round(lum * (0.42 + 0.58 * hot * hot)));
+      data[idx + 3] = Math.min(255, Math.max(0, Math.round(hot * 255)));
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Thick billowing charred debris/smoke cloud for realistic dark contrast behind additive fire */
+function createBillowingSmokeTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let py = 0; py < size; py++) {
+    const ny = (py / size) * 2 - 1;
+    for (let px = 0; px < size; px++) {
+      const nx = (px / size) * 2 - 1;
+      const r = Math.hypot(nx, ny);
+      const idx = (py * size + px) * 4;
+      if (r >= 1.0) {
+        data[idx + 3] = 0;
+        continue;
+      }
+
+      const n1 = fbm2D(nx * 2.9 + 3.2, ny * 2.9 + 7.4, 211, 5);
+      const n2 = fbm2D(nx * 5.2 - 1.8, ny * 5.2 + 2.1, 307, 4);
+      const radial = Math.max(0, 1.0 - r * (0.9 + 0.45 * (1.0 - n1)));
+      const alpha = Math.min(1, Math.pow(radial, 1.45) * (0.6 + 0.7 * n1));
+      // Subtle lit billow ridges (charcoal soot with slightly lighter edge folds)
+      const shade = Math.round((0.12 + 0.24 * n2 * (1.0 - r * 0.4)) * 255);
+      data[idx] = shade + 12;
+      data[idx + 1] = shade + 6;
+      data[idx + 2] = shade;
+      data[idx + 3] = Math.min(240, Math.max(0, Math.round(alpha * 235)));
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Crisp anamorphic starburst optical flare for blinding detonation flashes & railgun muzzle ignition */
+function createAnamorphicFlareTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const cx = size / 2;
+  const cy = size / 2;
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.globalCompositeOperation = 'lighter';
+
+  // Blinding pinpoint core
+  const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, size * 0.34);
+  core.addColorStop(0, 'rgba(255,255,255,1)');
+  core.addColorStop(0.14, 'rgba(255,250,235,0.95)');
+  core.addColorStop(0.38, 'rgba(255,210,145,0.34)');
+  core.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = core;
+  ctx.fillRect(0, 0, size, size);
+
+  // Razor-sharp horizontal anamorphic streak
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(1.0, 0.055);
+  const streakH = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 0.49);
+  streakH.addColorStop(0, 'rgba(255,255,255,0.98)');
+  streakH.addColorStop(0.35, 'rgba(255,235,190,0.55)');
+  streakH.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = streakH;
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 0.49, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle crisp 6-point diffraction spikes
+  for (const ang of [Math.PI / 6, -Math.PI / 6, Math.PI / 2]) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(ang);
+    ctx.scale(0.68, 0.032);
+    const sp = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 0.44);
+    sp.addColorStop(0, 'rgba(255,255,255,0.68)');
+    sp.addColorStop(0.5, 'rgba(255,220,160,0.22)');
+    sp.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = sp;
+    ctx.beginPath();
+    ctx.arc(0, 0, size * 0.44, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
 
 function loadRepeatingTex(path: string, srgb: boolean, repeat = 1): THREE.Texture {
   const t = loader.load(resolveAssetUrl(path));
@@ -63,7 +242,21 @@ export function getHullTextures(): HullTexturePack {
   gCtx.fillRect(0, 0, 128, 128);
   const glowSprite = new THREE.CanvasTexture(gCanvas);
 
-  cachedPack = { platingColor, platingBump, cityColor, cityBump, starSprite, glowSprite };
+  const fireballTex = createTurbulentFireballTexture();
+  const smokeTex = createBillowingSmokeTexture();
+  const flareTex = createAnamorphicFlareTexture();
+
+  cachedPack = {
+    platingColor,
+    platingBump,
+    cityColor,
+    cityBump,
+    starSprite,
+    glowSprite,
+    fireballTex,
+    smokeTex,
+    flareTex,
+  };
   return cachedPack;
 }
 
@@ -198,6 +391,7 @@ export function createFresnelShieldMaterial(hexColor = 0x4fd1d9): THREE.ShaderMa
     uniforms: {
       uColor: { value: new THREE.Color(hexColor) },
       uTime: { value: 0 },
+      uHitFlash: { value: 0 },
     },
     vertexShader: `
       varying vec3 vNormal;
@@ -214,14 +408,18 @@ export function createFresnelShieldMaterial(hexColor = 0x4fd1d9): THREE.ShaderMa
     fragmentShader: `
       uniform vec3 uColor;
       uniform float uTime;
+      uniform float uHitFlash;
       varying vec3 vNormal;
       varying vec3 vViewDir;
       varying vec3 vLocal;
       void main() {
-        float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.6);
+        float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.4);
         float scan = 0.78 + 0.22 * sin(vLocal.y * 18.0 - uTime * 3.2);
-        float alpha = clamp(fres * 0.75 * scan, 0.04, 0.72);
-        gl_FragColor = vec4(uColor * (1.2 + fres), alpha);
+        float ripple = 0.5 + 0.5 * sin(length(vLocal.xz) * 14.0 - uTime * 18.0);
+        float flash = uHitFlash * (0.45 + 0.55 * ripple);
+        float alpha = clamp(fres * 0.72 * scan + flash * 0.52, 0.04, 0.92);
+        vec3 col = mix(uColor * (1.2 + fres), vec3(0.88, 0.98, 1.0) * 1.9, clamp(flash, 0.0, 1.0));
+        gl_FragColor = vec4(col, alpha);
       }
     `,
   });

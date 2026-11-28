@@ -367,11 +367,12 @@ export function fireAtCombatUnit(state: GameState, combat: CombatState, actorUid
 
   let facingHit: ArkFacing | undefined;
   let finalHullDmg = rawDmg;
+  let shieldAbsorbed = 0;
 
   if (target.shields > 0) {
-    const absorbed = Math.min(target.shields, rawDmg);
-    target.shields -= absorbed;
-    finalHullDmg = rawDmg - absorbed;
+    shieldAbsorbed = Math.min(target.shields, rawDmg);
+    target.shields -= shieldAbsorbed;
+    finalHullDmg = rawDmg - shieldAbsorbed;
   }
 
   let destroyedMsg = '';
@@ -418,6 +419,8 @@ export function fireAtCombatUnit(state: GameState, combat: CombatState, actorUid
     amount: rawDmg,
     facingHit,
     weaponKind,
+    shieldHit: shieldAbsorbed > 0 && finalHullDmg <= 0,
+    hullBreach: finalHullDmg > 0,
     message: msg,
   });
 
@@ -486,55 +489,133 @@ function isCombatResolved(combat: CombatState): boolean {
   return combat.phase === 'resolved';
 }
 
-export function endPlayerCombatRound(state: GameState, combat: CombatState): void {
-  if (isCombatResolved(combat)) return;
-  const playerFaction = Object.values(state.factions).find((f) => f.isPlayer)?.id ?? combat.attackerFactionId;
-  const enemyFaction = playerFaction === combat.attackerFactionId ? combat.defenderFactionId : combat.attackerFactionId;
+/** Chooses a dynamic tactical maneuver hex: sweepers hunt mines, siege ships kite & strafe, agile ships flank & orbit enemies instead of freezing in place! */
+function pickTacticalManeuverHex(
+  combat: CombatState,
+  unit: CombatUnit,
+  targets: CombatUnit[],
+  enemyMines: CombatUnit[]
+): CombatHex | null {
+  if (unit.movePoints <= 0) return null;
+  const reach = getReachableHexes(combat, unit);
+  if (reach.length === 0) return null;
 
-  // 1. AI Combat Phase
-  combat.phase = 'ai_turn';
-  const aiUnits = combat.units
-    .filter((u) => u.factionId === enemyFaction && u.kind !== 'mine' && u.hp > 0 && !u.retreated)
+  // 1. Aegis Sweepers actively move into range of hostile smart mines!
+  if ((unit.mineSweepPower ?? 0) > 0 && enemyMines.length > 0) {
+    const sortedMines = [...enemyMines].sort((a, b) => hexDistance(unit, a) - hexDistance(unit, b));
+    const nearestMine = sortedMines[0];
+    if (hexDistance(unit, nearestMine) > 2) {
+      reach.sort((a, b) => Math.abs(hexDistance(a, nearestMine) - 2) - Math.abs(hexDistance(b, nearestMine) - 2));
+      return reach[0];
+    }
+  }
+
+  const nearest = targets[0];
+  const primary = unit.isSiege ? (targets.find((t) => t.kind === 'ark') ?? nearest) : nearest;
+  const idealRange = unit.isSiege ? unit.range : unit.kind === 'ark' ? 2 : Math.max(1, unit.range - 1);
+
+  const curPos = hexToWorld(unit.q, unit.r, 1);
+  const tgtPos = hexToWorld(primary.q, primary.r, 1);
+  const curAngle = Math.atan2(curPos.z - tgtPos.z, curPos.x - tgtPos.x);
+  // Deterministic per-ship orbit direction (clockwise vs counter-clockwise flanking wing)
+  const orbitDir = (unit.uid.charCodeAt(unit.uid.length - 1) % 2 === 0 ? 1 : -1) * (combat.round % 5 === 0 ? -1 : 1);
+
+  let bestHex: CombatHex | null = null;
+  let bestScore = -Infinity;
+
+  for (const h of reach) {
+    const dPrimary = hexDistance(h, primary);
+    const dNearest = hexDistance(h, nearest);
+    const hPos = hexToWorld(h.q, h.r, 1);
+    const hAngle = Math.atan2(hPos.z - tgtPos.z, hPos.x - tgtPos.x);
+    let angDelta = hAngle - curAngle;
+    while (angDelta > Math.PI) angDelta -= Math.PI * 2;
+    while (angDelta < -Math.PI) angDelta += Math.PI * 2;
+
+    let score = 0;
+
+    if (unit.isSiege) {
+      // Siege cruisers maintain standoff range & kite away from close threats while shifting firing lanes
+      score -= Math.abs(dPrimary - idealRange) * 5.5;
+      if (dPrimary <= unit.range) score += 6.0;
+      if (dNearest <= 2) score -= (3 - dNearest) * 5.0;
+      score += Math.abs(angDelta) * 2.4;
+    } else if (unit.kind === 'ark') {
+      // World-Arks creep slowly toward optimal range without wandering off the board
+      score -= Math.abs(dNearest - 2) * 3.8;
+      score -= hexDistance(h, { q: 0, r: 0 }) * 0.45;
+    } else {
+      // Strike ships close to ideal range, then actively orbit/flank around targets to attack weak armor sides!
+      score -= Math.abs(dPrimary - idealRange) * 4.8;
+      if (dPrimary <= unit.range) score += 7.5;
+      // Strongly reward sweeping laterally in the ship's flanking arc so vessels visibly swoop & turn!
+      score += angDelta * orbitDir * 4.2 + Math.abs(angDelta) * 1.4;
+      // Bonus for sweeping at least 2 hexes when agile
+      const stepDist = hexDistance(unit, h);
+      score += Math.min(2.2, stepDist * 0.85);
+    }
+
+    // Avoid parking adjacent to hostile mines (unless sweeper)
+    if ((unit.mineSweepPower ?? 0) <= 0 && enemyMines.length > 0) {
+      const adjMines = enemyMines.filter((m) => hexDistance(h, m) <= 1).length;
+      score -= adjMines * 6.5;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestHex = h;
+    }
+  }
+
+  return bestHex;
+}
+
+function stepSideCombatAi(state: GameState, combat: CombatState, actorFaction: FactionId): void {
+  const enemyFaction = actorFaction === combat.attackerFactionId ? combat.defenderFactionId : combat.attackerFactionId;
+  const sideUnits = combat.units
+    .filter((u) => u.factionId === actorFaction && u.kind !== 'mine' && u.hp > 0 && !u.retreated)
     .sort((a, b) => b.initiative - a.initiative);
 
-  for (const unit of aiUnits) {
+  for (const unit of sideUnits) {
     if (isCombatResolved(combat)) break;
     if (unit.empStunnedTurns > 0) continue;
 
-    // Sweep mines first if sweeper
+    // Sweep mines first if already in sweep range
     if ((unit.mineSweepPower ?? 0) > 0 && !unit.hasFired) {
-      if (triggerEcmMineSweep(state, combat, unit.uid)) continue;
+      if (triggerEcmMineSweep(state, combat, unit.uid)) {
+        // Still allow repositioning after ECM sweep if move points remain
+      }
     }
 
-    const targets = combat.units.filter((t) => t.factionId === playerFaction && t.hp > 0 && !t.retreated && t.kind !== 'mine');
+    const targets = combat.units.filter((t) => t.factionId === enemyFaction && t.hp > 0 && !t.retreated && t.kind !== 'mine');
     if (targets.length === 0) break;
 
     targets.sort((a, b) => hexDistance(unit, a) - hexDistance(unit, b));
-    const nearest = targets[0];
-    const curDist = hexDistance(unit, nearest);
+    const enemyMines = combat.units.filter((m) => m.factionId === enemyFaction && m.kind === 'mine' && m.hp > 0);
 
-    // Move toward ideal engagement range (Siege ships stay back, Ark creeps carefully)
-    const idealRange = unit.isSiege ? unit.range : Math.max(1, unit.range - 1);
-    if (curDist > idealRange && unit.movePoints > 0) {
-      const reach = getReachableHexes(combat, unit);
-      if (reach.length > 0) {
-        reach.sort((a, b) => Math.abs(hexDistance(a, nearest) - idealRange) - Math.abs(hexDistance(b, nearest) - idealRange));
-        moveCombatUnit(combat, unit.uid, reach[0]);
-      }
+    // Dynamic tactical maneuvering every round so ships visibly turn, bank, flank, and kite!
+    const nextHex = pickTacticalManeuverHex(combat, unit, targets, enemyMines);
+    if (nextHex) {
+      moveCombatUnit(combat, unit.uid, nextHex);
+    }
+
+    // Check ECM sweep again after moving into minefield range!
+    if ((unit.mineSweepPower ?? 0) > 0 && !unit.hasFired) {
+      if (triggerEcmMineSweep(state, combat, unit.uid)) continue;
     }
 
     // Fire at best target in range
     const inRange = targets.filter((t) => hexDistance(unit, t) <= unit.range);
     if (inRange.length > 0 && !unit.hasFired) {
-      inRange.sort((a, b) => (a.kind === 'ark' && unit.isSiege ? -1 : 0) - (b.kind === 'ark' && unit.isSiege ? -1 : 0) || a.hp - b.hp);
+      inRange.sort(
+        (a, b) => (a.kind === 'ark' && unit.isSiege ? -1 : 0) - (b.kind === 'ark' && unit.isSiege ? -1 : 0) || a.hp - b.hp
+      );
       fireAtCombatUnit(state, combat, unit.uid, inRange[0].uid);
     }
   }
+}
 
-  if (isCombatResolved(combat)) return;
-
-  // 2. Autonomous Intelligent Mine Swarm Phase!
-  combat.phase = 'mine_phase';
+function stepMineSwarmPhase(state: GameState, combat: CombatState): void {
   const mines = combat.units.filter((u) => u.kind === 'mine' && u.hp > 0);
   for (const mine of mines) {
     if (isCombatResolved(combat)) break;
@@ -587,12 +668,32 @@ export function endPlayerCombatRound(state: GameState, combat: CombatState): voi
       });
       if (prey.hp <= 0) {
         combat.log.unshift(`${prey.name} shattered by smart-mine swarm!`);
+        combat.recentEvents.push({
+          type: 'destroy',
+          actorUid: prey.uid,
+          to: { q: prey.q, r: prey.r },
+          message: `${prey.name} shattered by smart-mine swarm!`,
+        });
         combat.salvageAlloy += 14;
       }
       checkCombatResolution(state, combat);
     }
   }
+}
 
+export function endPlayerCombatRound(state: GameState, combat: CombatState): void {
+  if (isCombatResolved(combat)) return;
+  const playerFaction = Object.values(state.factions).find((f) => f.isPlayer)?.id ?? combat.attackerFactionId;
+  const enemyFaction = playerFaction === combat.attackerFactionId ? combat.defenderFactionId : combat.attackerFactionId;
+
+  // 1. AI Combat Phase
+  combat.phase = 'ai_turn';
+  stepSideCombatAi(state, combat, enemyFaction);
+  if (isCombatResolved(combat)) return;
+
+  // 2. Autonomous Intelligent Mine Swarm Phase!
+  combat.phase = 'mine_phase';
+  stepMineSwarmPhase(state, combat);
   if (isCombatResolved(combat)) return;
 
   // 3. Prepare Next Round
@@ -612,46 +713,6 @@ export function endPlayerCombatRound(state: GameState, combat: CombatState): voi
   combat.selectedUnitUid = firstAlive?.uid ?? null;
 }
 
-function stepSideCombatAi(state: GameState, combat: CombatState, actorFaction: FactionId): void {
-  const enemyFaction = actorFaction === combat.attackerFactionId ? combat.defenderFactionId : combat.attackerFactionId;
-  const sideUnits = combat.units
-    .filter((u) => u.factionId === actorFaction && u.kind !== 'mine' && u.hp > 0 && !u.retreated)
-    .sort((a, b) => b.initiative - a.initiative);
-
-  for (const unit of sideUnits) {
-    if (isCombatResolved(combat)) break;
-    if (unit.empStunnedTurns > 0) continue;
-
-    if ((unit.mineSweepPower ?? 0) > 0 && !unit.hasFired) {
-      if (triggerEcmMineSweep(state, combat, unit.uid)) continue;
-    }
-
-    const targets = combat.units.filter((t) => t.factionId === enemyFaction && t.hp > 0 && !t.retreated && t.kind !== 'mine');
-    if (targets.length === 0) break;
-
-    targets.sort((a, b) => hexDistance(unit, a) - hexDistance(unit, b));
-    const nearest = targets[0];
-    const curDist = hexDistance(unit, nearest);
-    const idealRange = unit.isSiege ? unit.range : Math.max(1, unit.range - 1);
-
-    if (curDist > idealRange && unit.movePoints > 0) {
-      const reach = getReachableHexes(combat, unit);
-      if (reach.length > 0) {
-        reach.sort((a, b) => Math.abs(hexDistance(a, nearest) - idealRange) - Math.abs(hexDistance(b, nearest) - idealRange));
-        moveCombatUnit(combat, unit.uid, reach[0]);
-      }
-    }
-
-    const inRange = targets.filter((t) => hexDistance(unit, t) <= unit.range);
-    if (inRange.length > 0 && !unit.hasFired) {
-      inRange.sort(
-        (a, b) => (a.kind === 'ark' && unit.isSiege ? -1 : 0) - (b.kind === 'ark' && unit.isSiege ? -1 : 0) || a.hp - b.hp
-      );
-      fireAtCombatUnit(state, combat, unit.uid, inRange[0].uid);
-    }
-  }
-}
-
 /** Steps one visual phase of an AI vs. AI spectator battle: Attacker -> Defender -> Autonomous Smart-Mine Swarm. */
 export function stepDemoCombatPhase(state: GameState, combat: CombatState): 'attacker' | 'defender' | 'mines' | 'resolved' {
   if (isCombatResolved(combat)) return 'resolved';
@@ -669,56 +730,7 @@ export function stepDemoCombatPhase(state: GameState, combat: CombatState): 'att
   }
 
   // Mine swarm phase + round rollover
-  const mines = combat.units.filter((u) => u.kind === 'mine' && u.hp > 0);
-  for (const mine of mines) {
-    if (isCombatResolved(combat)) break;
-    const enemies = combat.units.filter((t) => t.factionId !== mine.factionId && t.kind !== 'mine' && t.hp > 0 && !t.retreated);
-    if (enemies.length === 0) continue;
-    enemies.sort((a, b) => hexDistance(mine, a) - hexDistance(mine, b));
-    const prey = enemies[0];
-    const dist = hexDistance(mine, prey);
-
-    if (dist <= 3 && dist > 1) {
-      const reach = getReachableHexes(combat, mine);
-      if (reach.length > 0) {
-        reach.sort((a, b) => hexDistance(a, prey) - hexDistance(b, prey));
-        if (hexDistance(reach[0], prey) < dist) {
-          moveCombatUnit(combat, mine.uid, reach[0]);
-        }
-      }
-    }
-
-    if (hexDistance(mine, prey) <= 1) {
-      const dmg = mine.damage;
-      if (mine.mineDoctrine === 'emp') {
-        prey.shields = 0;
-        prey.empStunnedTurns = 1;
-      }
-      let hullDmg = dmg;
-      if (prey.shields > 0) {
-        const ab = Math.min(prey.shields, hullDmg);
-        prey.shields -= ab;
-        hullDmg -= ab;
-      }
-      if (hullDmg > 0) {
-        prey.hp = Math.max(0, prey.hp - Math.max(4, hullDmg - prey.armor));
-      }
-      mine.hp = 0;
-      const msg = `${mine.name} locks onto ${prey.name} and detonates for ${dmg} dmg!`;
-      combat.log.unshift(msg);
-      combat.recentEvents.push({
-        type: 'mine_burst',
-        actorUid: mine.uid,
-        targetUid: prey.uid,
-        from: { q: mine.q, r: mine.r },
-        to: { q: prey.q, r: prey.r },
-        amount: dmg,
-        weaponKind: 'mine',
-        message: msg,
-      });
-      checkCombatResolution(state, combat);
-    }
-  }
+  stepMineSwarmPhase(state, combat);
 
   if (!isCombatResolved(combat)) {
     combat.round += 1;

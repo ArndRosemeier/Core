@@ -374,6 +374,8 @@ export interface CombatActionEvent {
   amount?: number;
   facingHit?: ArkFacing;
   weaponKind?: 'laser' | 'railgun' | 'mine' | 'ecm';
+  shieldHit?: boolean;
+  hullBreach?: boolean;
   message: string;
 }
 
