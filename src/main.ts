@@ -10,10 +10,17 @@ import {
   fireAtCombatUnit,
   moveCombatUnit,
   retreatCombatSide,
+  stepDemoCombatPhase,
   triggerEcmMineSweep,
 } from './game/engine/combatEngine.ts';
 import { generateCampaign } from './game/engine/galaxyGen.ts';
-import { createQuickSiegeSkirmish, hasSavedGame, loadGameState, saveGameState } from './game/engine/saveLoad.ts';
+import {
+  createAiDemoCampaign,
+  createQuickSiegeSkirmish,
+  hasSavedGame,
+  loadGameState,
+  saveGameState,
+} from './game/engine/saveLoad.ts';
 import {
   advanceTurn,
   buildArkModule,
@@ -28,11 +35,21 @@ import {
   setFleetDestination,
   splitGhostShipToStealthFleet,
 } from './game/engine/turnEngine.ts';
-import type { CampaignSettings, CombatHex, GameState, MineDoctrine, ShipClassId } from './game/types.ts';
+import type { CampaignSettings, CombatHex, FactionId, GameState, MineDoctrine, ShipClassId } from './game/types.ts';
 import { SceneManager, type ViewMode } from './render/SceneManager.ts';
 import { modelLibrary } from './render/ModelLibrary.ts';
 import type { TitleHotspot } from './render/TitleScene.ts';
-import { renderArkBayHud, renderCombatHud, renderGalaxyHud, renderTitleHud, type HudCallbacks } from './ui/hud.ts';
+import {
+  renderArkBayHud,
+  renderCombatHud,
+  renderDemoArkHud,
+  renderDemoCombatHud,
+  renderDemoGalaxyHud,
+  renderGalaxyHud,
+  renderTitleHud,
+  type DemoUiState,
+  type HudCallbacks,
+} from './ui/hud.ts';
 import {
   renderCampaignSetupModal,
   renderCodexModal,
@@ -55,6 +72,13 @@ class CoreGameApp {
   private state: GameState | null = null;
   private selectedBuildDefId: string | null = 'armor_bulkhead';
   private inspectedArkCell: { x: number; y: number } | null = null;
+  private demoTimerId: number | null = null;
+  private demoState: DemoUiState = {
+    paused: false,
+    speed: 1,
+    watchBattles: true,
+    watchedFactionId: 'crucible',
+  };
   private lastSettings: CampaignSettings = {
     playerFaction: 'crucible',
     galaxySize: 'medium',
@@ -122,7 +146,8 @@ class CoreGameApp {
         this.switchView('ark');
       } else if (e.key === ' ' && this.sceneManager.getMode() === 'galaxy') {
         e.preventDefault();
-        this.hudCallbacks.onEndTurn();
+        if (this.state.demoMode) this.hudCallbacks.onDemoTogglePause();
+        else this.hudCallbacks.onEndTurn();
       }
     });
   }
@@ -153,8 +178,63 @@ class CoreGameApp {
           this.showToast('No saved campaign found.', 'danger');
           return;
         }
+        this.stopDemoLoop();
         this.state = loaded;
+        this.state.demoMode = false;
         this.enterCampaignMode();
+      },
+      onWatchAiDemo: () => {
+        audioManager.playSfx('turn_chime');
+        this.startAiDemo();
+      },
+      onDemoTogglePause: () => {
+        audioManager.playSfx('ui_click', 0.7);
+        this.demoState.paused = !this.demoState.paused;
+        if (this.demoState.paused) this.stopDemoLoop();
+        else this.scheduleDemoTick();
+        this.refreshActiveView();
+      },
+      onDemoCycleSpeed: () => {
+        audioManager.playSfx('ui_click', 0.7);
+        this.demoState.speed = this.demoState.speed === 1 ? 2 : this.demoState.speed === 2 ? 4 : 1;
+        if (!this.demoState.paused) this.scheduleDemoTick();
+        this.refreshActiveView();
+      },
+      onDemoToggleWatchBattles: () => {
+        audioManager.playSfx('ui_click', 0.7);
+        this.demoState.watchBattles = !this.demoState.watchBattles;
+        this.showToast(
+          this.demoState.watchBattles ? 'Live 3D AI battles enabled' : 'Macro timelapse mode (auto-resolving battles on map)',
+          'cyan'
+        );
+        this.refreshActiveView();
+      },
+      onDemoFocusFaction: (factionId, openArkBay = false) => {
+        if (!this.state) return;
+        audioManager.playSfx('ui_click', 0.7);
+        this.demoState.watchedFactionId = factionId;
+        const ark = this.state.arks.find((a) => a.factionId === factionId);
+        if (ark) {
+          this.state.selectedArkId = ark.id;
+          this.state.selectedSystemId = ark.systemId;
+          const sys = this.state.systems.find((s) => s.id === ark.systemId);
+          if (sys && !openArkBay && this.sceneManager.getMode() === 'galaxy') {
+            this.sceneManager.galaxyScene.focusSystem(sys);
+          }
+        }
+        if (openArkBay) this.switchView('ark');
+        else this.refreshActiveView();
+      },
+      onDemoTakeCommand: () => {
+        this.takeCommandFromDemo();
+      },
+      onDemoSkipBattle: () => {
+        if (!this.state?.activeCombat) return;
+        audioManager.playSfx('ui_click');
+        autoResolveCombat(this.state, this.state.activeCombat);
+        applyCombatResultsToCampaign(this.state, this.state.activeCombat);
+        this.switchView('galaxy');
+        if (!this.demoState.paused) this.scheduleDemoTick();
       },
       onQuickSkirmish: () => {
         audioManager.playSfx('comms_hail');
@@ -382,6 +462,7 @@ class CoreGameApp {
   }
 
   private startNewCampaign(settings: CampaignSettings): void {
+    this.stopDemoLoop();
     this.lastSettings = { ...settings };
     this.state = generateCampaign(settings);
     saveGameState(this.state);
@@ -391,7 +472,138 @@ class CoreGameApp {
     this.showToast(`Welcome aboard, Commander. Click Ark Bay to expand your World-Ark, or right-click stars to send fleets.`, 'amber');
   }
 
+  private startAiDemo(): void {
+    this.stopDemoLoop();
+    this.closeModal();
+    this.state = createAiDemoCampaign();
+    this.demoState = {
+      paused: false,
+      speed: 1,
+      watchBattles: true,
+      watchedFactionId: this.state.settings.playerFaction,
+    };
+    this.switchView('galaxy');
+    // Pull camera back slightly so the entire 4-faction frontier is visible at once!
+    const centerSys = this.state.systems[0];
+    if (centerSys) {
+      this.sceneManager.galaxyScene.controls.target.set(centerSys.x, 0, centerSys.z);
+      this.sceneManager.galaxyScene.camera.position.set(0, 44, 48);
+      this.sceneManager.galaxyScene.controls.update();
+    }
+    this.showToast('AI vs. AI Demo started! Sit back and watch 4 World-Ark civilizations battle across the frontier.', 'cyan');
+    this.scheduleDemoTick();
+  }
+
+  private stopDemoLoop(): void {
+    if (this.demoTimerId !== null) {
+      window.clearTimeout(this.demoTimerId);
+      this.demoTimerId = null;
+    }
+  }
+
+  private scheduleDemoTick(overrideMs?: number): void {
+    this.stopDemoLoop();
+    if (!this.state?.demoMode || this.demoState.paused || this.state.victory) return;
+
+    const inCombat = Boolean(this.state.activeCombat);
+    const baseMs = inCombat
+      ? this.demoState.speed === 1
+        ? 980
+        : this.demoState.speed === 2
+          ? 560
+          : 310
+      : this.demoState.speed === 1
+        ? 1700
+        : this.demoState.speed === 2
+          ? 900
+          : 440;
+
+    this.demoTimerId = window.setTimeout(() => {
+      this.demoTimerId = null;
+      this.runDemoStep();
+    }, overrideMs ?? baseMs);
+  }
+
+  private runDemoStep(): void {
+    if (!this.state?.demoMode || this.demoState.paused || this.state.victory) return;
+
+    // 1. Live AI vs. AI Tactical Battle Stepping!
+    if (this.state.activeCombat) {
+      const combat = this.state.activeCombat;
+      if (combat.phase === 'resolved') {
+        applyCombatResultsToCampaign(this.state, combat);
+        this.switchView('galaxy');
+        if (this.state.victory) {
+          this.stopDemoLoop();
+          this.openModal((el) => renderVictoryModal(el, this.state!, this.modalActions));
+          return;
+        }
+        this.scheduleDemoTick(1100);
+        return;
+      }
+
+      const stepRes = stepDemoCombatPhase(this.state, combat);
+      const evs = combat.recentEvents;
+      if (evs.some((e) => e.type === 'mine_burst')) audioManager.playSfx('mine_detonate', 0.72);
+      else if (evs.some((e) => e.type === 'ecm_sweep')) audioManager.playSfx('ecm_sweep', 0.72);
+      else if (evs.some((e) => e.weaponKind === 'railgun')) audioManager.playSfx('railgun_fire', 0.68);
+      else if (evs.some((e) => e.type === 'fire')) audioManager.playSfx('laser_fire', 0.62);
+
+      this.refreshCombatView();
+      if (stepRes === 'resolved') {
+        const winName = combat.winnerFactionId ? FACTIONS[combat.winnerFactionId].name : 'Draw';
+        this.showToast(`Battle of ${combat.systemName} won by ${winName} (+${combat.salvageAlloy} Alloy salvage)!`, 'amber');
+        this.scheduleDemoTick(2200);
+      } else {
+        this.scheduleDemoTick();
+      }
+      return;
+    }
+
+    // 2. Strategic Frontier Turn Step!
+    const res = advanceTurn(this.state, { watchDemoBattles: this.demoState.watchBattles });
+    if (res.triggeredCombat && this.state.activeCombat) {
+      audioManager.playSfx('comms_hail', 0.7);
+      this.enterCombatMode();
+      this.scheduleDemoTick(1100);
+      return;
+    }
+    if (this.state.victory) {
+      this.stopDemoLoop();
+      this.refreshActiveView();
+      this.openModal((el) => renderVictoryModal(el, this.state!, this.modalActions));
+      return;
+    }
+    this.refreshActiveView();
+    this.scheduleDemoTick();
+  }
+
+  private takeCommandFromDemo(): void {
+    if (!this.state) return;
+    this.stopDemoLoop();
+    const targetId = this.demoState.watchedFactionId as FactionId;
+    const chosen = this.state.factions[targetId] && !this.state.factions[targetId].eliminated
+      ? targetId
+      : Object.values(this.state.factions).find((f) => !f.eliminated)?.id ?? this.state.settings.playerFaction;
+
+    this.state.demoMode = false;
+    this.state.settings.playerFaction = chosen;
+    for (const f of Object.values(this.state.factions)) {
+      f.isPlayer = f.id === chosen;
+    }
+    const ark = this.state.arks.find((a) => a.factionId === chosen);
+    if (ark) {
+      this.state.selectedArkId = ark.id;
+      this.state.selectedSystemId = ark.systemId;
+    }
+    saveGameState(this.state);
+    audioManager.playSfx('comms_hail');
+    this.showToast(`You have taken direct command of ${FACTIONS[chosen].name}!`, 'amber');
+    this.refreshActiveView();
+  }
+
   private enterTitleMode(): void {
+    this.stopDemoLoop();
     this.closeModal();
     this.clearOverlayPools();
     this.titleBackdropLayer.style.display = 'block';
@@ -463,9 +675,23 @@ class CoreGameApp {
     }
     if (mode === 'galaxy') {
       this.sceneManager.syncGalaxy(this.state);
-      renderGalaxyHud(this.uiLayer, this.state, audioManager.isMuted(), this.hudCallbacks);
+      if (this.state.demoMode) {
+        renderDemoGalaxyHud(this.uiLayer, this.state, this.demoState, audioManager.isMuted(), this.hudCallbacks);
+      } else {
+        renderGalaxyHud(this.uiLayer, this.state, audioManager.isMuted(), this.hudCallbacks);
+      }
       this.starLabelEls.clear();
     } else if (mode === 'ark') {
+      if (this.state.demoMode) {
+        const ark =
+          this.state.arks.find((a) => a.factionId === this.demoState.watchedFactionId) ??
+          this.state.arks[0];
+        if (ark) {
+          this.sceneManager.syncArk(ark, this.state.factions[ark.factionId], null);
+          renderDemoArkHud(this.uiLayer, this.state, this.demoState, audioManager.isMuted(), this.hudCallbacks);
+        }
+        return;
+      }
       const playerId = this.state.settings.playerFaction;
       const ark =
         this.state.arks.find((a) => a.id === this.state!.selectedArkId && a.factionId === playerId) ??
@@ -488,6 +714,11 @@ class CoreGameApp {
   private refreshCombatView(): void {
     if (!this.state?.activeCombat) return;
     this.sceneManager.syncCombat(this.state, this.state.activeCombat);
+    if (this.state.demoMode) {
+      renderDemoCombatHud(this.uiLayer, this.state, this.demoState, audioManager.isMuted(), this.hudCallbacks);
+      this.combatBadgeEls.clear();
+      return;
+    }
     renderCombatHud(this.uiLayer, this.state, audioManager.isMuted(), this.hudCallbacks);
     this.combatBadgeEls.clear();
     if (this.state.activeCombat.phase === 'resolved') {
@@ -508,7 +739,7 @@ class CoreGameApp {
   }
 
   private handleRightClickSystem(systemId: string): void {
-    if (!this.state) return;
+    if (!this.state || this.state.demoMode) return;
     this.state.selectedSystemId = systemId;
     if (this.state.selectedFleetId) {
       const res = setFleetDestination(this.state, this.state.selectedFleetId, systemId);
@@ -524,7 +755,7 @@ class CoreGameApp {
   }
 
   private handleArkGridClick(x: number, y: number): void {
-    if (!this.state || !this.state.selectedArkId) return;
+    if (!this.state || this.state.demoMode || !this.state.selectedArkId) return;
     const ark = this.state.arks.find((a) => a.id === this.state!.selectedArkId);
     if (!ark) return;
     const existing = ark.modules.find((m) => m.x === x && m.y === y);
@@ -548,7 +779,7 @@ class CoreGameApp {
   }
 
   private handleCombatHexClick(hex: CombatHex): void {
-    if (!this.state?.activeCombat || this.state.activeCombat.phase !== 'player_turn') return;
+    if (!this.state?.activeCombat || this.state.demoMode || this.state.activeCombat.phase !== 'player_turn') return;
     const combat = this.state.activeCombat;
     const playerId = this.state.settings.playerFaction;
     const clickedUnit = combat.units.find((u) => u.hp > 0 && !u.retreated && u.q === hex.q && u.r === hex.r);

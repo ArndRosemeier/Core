@@ -612,6 +612,133 @@ export function endPlayerCombatRound(state: GameState, combat: CombatState): voi
   combat.selectedUnitUid = firstAlive?.uid ?? null;
 }
 
+function stepSideCombatAi(state: GameState, combat: CombatState, actorFaction: FactionId): void {
+  const enemyFaction = actorFaction === combat.attackerFactionId ? combat.defenderFactionId : combat.attackerFactionId;
+  const sideUnits = combat.units
+    .filter((u) => u.factionId === actorFaction && u.kind !== 'mine' && u.hp > 0 && !u.retreated)
+    .sort((a, b) => b.initiative - a.initiative);
+
+  for (const unit of sideUnits) {
+    if (isCombatResolved(combat)) break;
+    if (unit.empStunnedTurns > 0) continue;
+
+    if ((unit.mineSweepPower ?? 0) > 0 && !unit.hasFired) {
+      if (triggerEcmMineSweep(state, combat, unit.uid)) continue;
+    }
+
+    const targets = combat.units.filter((t) => t.factionId === enemyFaction && t.hp > 0 && !t.retreated && t.kind !== 'mine');
+    if (targets.length === 0) break;
+
+    targets.sort((a, b) => hexDistance(unit, a) - hexDistance(unit, b));
+    const nearest = targets[0];
+    const curDist = hexDistance(unit, nearest);
+    const idealRange = unit.isSiege ? unit.range : Math.max(1, unit.range - 1);
+
+    if (curDist > idealRange && unit.movePoints > 0) {
+      const reach = getReachableHexes(combat, unit);
+      if (reach.length > 0) {
+        reach.sort((a, b) => Math.abs(hexDistance(a, nearest) - idealRange) - Math.abs(hexDistance(b, nearest) - idealRange));
+        moveCombatUnit(combat, unit.uid, reach[0]);
+      }
+    }
+
+    const inRange = targets.filter((t) => hexDistance(unit, t) <= unit.range);
+    if (inRange.length > 0 && !unit.hasFired) {
+      inRange.sort(
+        (a, b) => (a.kind === 'ark' && unit.isSiege ? -1 : 0) - (b.kind === 'ark' && unit.isSiege ? -1 : 0) || a.hp - b.hp
+      );
+      fireAtCombatUnit(state, combat, unit.uid, inRange[0].uid);
+    }
+  }
+}
+
+/** Steps one visual phase of an AI vs. AI spectator battle: Attacker -> Defender -> Autonomous Smart-Mine Swarm. */
+export function stepDemoCombatPhase(state: GameState, combat: CombatState): 'attacker' | 'defender' | 'mines' | 'resolved' {
+  if (isCombatResolved(combat)) return 'resolved';
+
+  if (combat.phase === 'player_turn') {
+    stepSideCombatAi(state, combat, combat.attackerFactionId);
+    if (!isCombatResolved(combat)) combat.phase = 'ai_turn';
+    return isCombatResolved(combat) ? 'resolved' : 'attacker';
+  }
+
+  if (combat.phase === 'ai_turn') {
+    stepSideCombatAi(state, combat, combat.defenderFactionId);
+    if (!isCombatResolved(combat)) combat.phase = 'mine_phase';
+    return isCombatResolved(combat) ? 'resolved' : 'defender';
+  }
+
+  // Mine swarm phase + round rollover
+  const mines = combat.units.filter((u) => u.kind === 'mine' && u.hp > 0);
+  for (const mine of mines) {
+    if (isCombatResolved(combat)) break;
+    const enemies = combat.units.filter((t) => t.factionId !== mine.factionId && t.kind !== 'mine' && t.hp > 0 && !t.retreated);
+    if (enemies.length === 0) continue;
+    enemies.sort((a, b) => hexDistance(mine, a) - hexDistance(mine, b));
+    const prey = enemies[0];
+    const dist = hexDistance(mine, prey);
+
+    if (dist <= 3 && dist > 1) {
+      const reach = getReachableHexes(combat, mine);
+      if (reach.length > 0) {
+        reach.sort((a, b) => hexDistance(a, prey) - hexDistance(b, prey));
+        if (hexDistance(reach[0], prey) < dist) {
+          moveCombatUnit(combat, mine.uid, reach[0]);
+        }
+      }
+    }
+
+    if (hexDistance(mine, prey) <= 1) {
+      const dmg = mine.damage;
+      if (mine.mineDoctrine === 'emp') {
+        prey.shields = 0;
+        prey.empStunnedTurns = 1;
+      }
+      let hullDmg = dmg;
+      if (prey.shields > 0) {
+        const ab = Math.min(prey.shields, hullDmg);
+        prey.shields -= ab;
+        hullDmg -= ab;
+      }
+      if (hullDmg > 0) {
+        prey.hp = Math.max(0, prey.hp - Math.max(4, hullDmg - prey.armor));
+      }
+      mine.hp = 0;
+      const msg = `${mine.name} locks onto ${prey.name} and detonates for ${dmg} dmg!`;
+      combat.log.unshift(msg);
+      combat.recentEvents.push({
+        type: 'mine_burst',
+        actorUid: mine.uid,
+        targetUid: prey.uid,
+        from: { q: mine.q, r: mine.r },
+        to: { q: prey.q, r: prey.r },
+        amount: dmg,
+        weaponKind: 'mine',
+        message: msg,
+      });
+      checkCombatResolution(state, combat);
+    }
+  }
+
+  if (!isCombatResolved(combat)) {
+    combat.round += 1;
+    combat.phase = 'player_turn';
+    for (const u of combat.units) {
+      if (u.hp <= 0 || u.retreated) continue;
+      u.movePoints = u.maxMovePoints;
+      u.hasFired = false;
+      if (u.empStunnedTurns > 0) u.empStunnedTurns -= 1;
+      if (u.maxShields > 0 && u.shields < u.maxShields) {
+        u.shields = Math.min(u.maxShields, u.shields + Math.ceil(u.maxShields * 0.12));
+      }
+    }
+    if (combat.round > 14) {
+      autoResolveCombat(state, combat);
+    }
+  }
+  return isCombatResolved(combat) ? 'resolved' : 'mines';
+}
+
 export function autoResolveCombat(state: GameState, combat: CombatState): void {
   let guard = 0;
   const playerFaction = Object.values(state.factions).find((f) => f.isPlayer)?.id ?? combat.attackerFactionId;

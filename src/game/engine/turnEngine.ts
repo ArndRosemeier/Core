@@ -383,7 +383,8 @@ function completeTechForFaction(state: GameState, factionId: FactionId, techId: 
 
 function runAiFactionTurn(state: GameState, factionId: FactionId): void {
   const fState = state.factions[factionId];
-  if (fState.eliminated || fState.isPlayer) return;
+  if (fState.eliminated) return;
+  if (fState.isPlayer && !state.demoMode) return;
 
   // 1. Pick tech if idle
   if (!fState.activeTechId) {
@@ -397,22 +398,25 @@ function runAiFactionTurn(state: GameState, factionId: FactionId): void {
     }
   }
 
-  // 2. Grow Ark hull modules & queue fleet ships
+  // 2. Grow Ark hull modules & queue combined-arms strike fleets
   const myArks = state.arks.filter((a) => a.factionId === factionId);
   for (const ark of myArks) {
     const stats = computeArkStats(ark, fState);
-    if (fState.resources.alloy >= 65 && fState.resources.flux >= 30 && ark.modules.length < ark.gridSize * 3) {
+    if (fState.resources.alloy >= 60 && fState.resources.flux >= 25 && ark.modules.length < ark.gridSize * 3) {
       const desired =
-        stats.powerNet < 3
-          ? 'fusion_reactor'
-          : stats.mineCap < 10
-            ? 'mine_factory'
-            : stats.alloyIncome < 32
-              ? 'alloy_foundry'
-              : stats.dataIncome < 18
-                ? 'research_core'
-                : 'armor_bulkhead';
-      // Find first legal empty cell
+        fState.unlockedTechs.includes('hull_t4_genesis') && !stats.hasGenesisCore && fState.resources.alloy >= 320 && fState.resources.flux >= 220
+          ? 'genesis_core'
+          : stats.powerNet < 4
+            ? 'fusion_reactor'
+            : stats.mineCap < 11
+              ? 'mine_factory'
+              : stats.alloyIncome < 36
+                ? 'alloy_foundry'
+                : stats.dataIncome < 20
+                  ? 'research_core'
+                  : stats.strategicSpeed < 0.55
+                    ? 'thruster_bank'
+                    : 'armor_bulkhead';
       outer: for (let y = 0; y < ark.gridSize; y++) {
         for (let x = 0; x < ark.gridSize; x++) {
           if (canPlaceModuleAt(ark, x, y, desired).ok) {
@@ -423,58 +427,99 @@ function runAiFactionTurn(state: GameState, factionId: FactionId): void {
       }
     }
 
-    // Queue ships if fleet is modest
+    // Queue diverse combined-arms warships
     const myShipCount = state.fleets.filter((f) => f.factionId === factionId).reduce((s, f) => s + f.ships.length, 0);
-    if (ark.buildQueue.length === 0 && myShipCount < 7 && fState.resources.alloy >= 60) {
+    const maxShips = state.demoMode ? 9 : 7;
+    if (ark.buildQueue.length === 0 && myShipCount < maxShips && fState.resources.alloy >= 55) {
       const pool: ShipClassId[] = ['frigate', 'interceptor', 'sweeper'];
-      if (fState.unlockedTechs.includes('fleet_t2_siege_hull')) pool.push('siege');
+      if (fState.unlockedTechs.includes('fleet_t2_siege_hull')) pool.push('siege', 'siege');
       if (fState.unlockedTechs.includes('fleet_t2_carrier')) pool.push('carrier');
+      if (fState.unlockedTechs.includes('shadow_t1_cloak') && Math.random() < 0.22) pool.push('ghost');
       queueShipConstruction(state, ark.id, pool[Math.floor(Math.random() * pool.length)]);
     }
 
-    // Creep Ark if current system alloy is depleted
+    // Slowly creep Ark toward richer sectors or forward staging junctions
     const curSys = state.systems.find((s) => s.id === ark.systemId);
-    if (curSys && curSys.alloyReserve < 35 && !ark.targetSystemId && curSys.links.length > 0) {
-      const richNeighbor = curSys.links
-        .map((id) => state.systems.find((s) => s.id === id)!)
-        .sort((a, b) => b.alloyReserve - a.alloyReserve)[0];
-      if (richNeighbor && richNeighbor.alloyReserve > curSys.alloyReserve + 30) {
-        setArkDestination(state, ark.id, richNeighbor.id);
+    if (curSys && !ark.targetSystemId && curSys.links.length > 0) {
+      const shouldMove = curSys.alloyReserve < 50 || (state.demoMode && state.turn % 7 === 0 && Math.random() < 0.45);
+      if (shouldMove) {
+        const richNeighbor = curSys.links
+          .map((id) => state.systems.find((s) => s.id === id)!)
+          .filter((s) => !state.arks.some((a) => a.systemId === s.id && a.factionId !== factionId))
+          .sort((a, b) => b.alloyReserve + b.dataBonus * 25 - (a.alloyReserve + a.dataBonus * 25))[0];
+        if (richNeighbor) {
+          setArkDestination(state, ark.id, richNeighbor.id);
+        }
       }
     }
   }
 
-  // 3. Move AI Strike Fleets to claim nearby rich harvesters or contest rivals at war
-  const myFleets = state.fleets.filter((f) => f.factionId === factionId && f.path.length === 0 && !f.isCloaked);
-  for (const flt of myFleets) {
-    const curSys = state.systems.find((s) => s.id === flt.systemId);
-    if (!curSys) continue;
-    // Look for unclaimed neighbor or war target
-    const warFactions = Object.values(fState.relations)
-      .filter((r) => r.treaty === 'war')
-      .map((r) => r.otherId);
+  // 3. Dispatch Strike Fleets & Stealth Ghost Runners across the galaxy
+  const myFleets = state.fleets.filter((f) => f.factionId === factionId && f.path.length === 0);
+  const enemyArks = state.arks.filter((a) => a.factionId !== factionId);
+  const myPrimaryArk = myArks[0];
 
-    const targets = curSys.links
-      .map((id) => state.systems.find((s) => s.id === id)!)
-      .filter((s) => {
-        if (s.harvesterOwner === null && s.alloyReserve > 40) return true;
-        if (s.harvesterOwner && warFactions.includes(s.harvesterOwner)) return true;
-        return false;
-      });
-    if (targets.length > 0 && Math.random() < 0.65) {
-      setFleetDestination(state, flt.id, targets[0].id);
+  for (const flt of myFleets) {
+    // Cloaked Ghost Runner: infiltrate an enemy Ark and jam mines or siphon tech!
+    if (flt.isCloaked) {
+      const arkHere = enemyArks.find((a) => a.systemId === flt.systemId);
+      if (arkHere) {
+        executeStealthOp(state, flt.id, Math.random() < 0.55 ? 'jam_mines' : 'siphon');
+      } else if (enemyArks.length > 0) {
+        const targetArk = enemyArks[Math.floor(Math.random() * enemyArks.length)];
+        setFleetDestination(state, flt.id, targetArk.systemId);
+      }
+      continue;
+    }
+
+    // Strike Fleet: contest unclaimed rich systems, Cradle Relics, enemy harvesters, or launch Ark Sieges!
+    const strongEnoughForSiege = flt.ships.length >= 4;
+    const candidateTargets: Array<{ systemId: string; score: number }> = [];
+
+    for (const s of state.systems) {
+      if (s.id === flt.systemId) continue;
+      const dist = findShortestPath(state.systems, flt.systemId, s.id).length;
+      if (dist === 0) continue;
+
+      let score = 0;
+      const hasEnemyArk = enemyArks.some((a) => a.systemId === s.id);
+      const hasEnemyFleet = state.fleets.some((o) => o.systemId === s.id && o.factionId !== factionId && !o.isCloaked);
+
+      if (hasEnemyArk) {
+        score = strongEnoughForSiege ? 130 - dist * 14 : -40;
+      } else if (hasEnemyFleet) {
+        score = (flt.ships.length >= 3 ? 95 : 35) - dist * 12;
+      } else if (s.harvesterOwner && s.harvesterOwner !== factionId) {
+        score = 88 - dist * 13;
+      } else if (s.harvesterOwner === null && (s.feature === 'cradle_relic' || s.feature === 'ancient_wreck')) {
+        score = 82 - dist * 12;
+      } else if (s.harvesterOwner === null && s.alloyReserve > 70) {
+        score = 62 - dist * 14;
+      }
+
+      if (score > 10) candidateTargets.push({ systemId: s.id, score });
+    }
+
+    if (candidateTargets.length > 0) {
+      candidateTargets.sort((a, b) => b.score - a.score);
+      const pick = candidateTargets[Math.floor(Math.random() * Math.min(2, candidateTargets.length))];
+      setFleetDestination(state, flt.id, pick.systemId);
+    } else if (myPrimaryArk && flt.systemId !== myPrimaryArk.systemId) {
+      setFleetDestination(state, flt.id, myPrimaryArk.systemId);
     }
   }
 }
 
-export function advanceTurn(state: GameState): { triggeredCombat: boolean } {
+export function advanceTurn(state: GameState, options?: { watchDemoBattles?: boolean }): { triggeredCombat: boolean } {
   if (state.victory || state.activeCombat) return { triggeredCombat: false };
 
   const playerFaction = Object.values(state.factions).find((f) => f.isPlayer)!;
 
-  // 1. AI Strategic Decisions
+  // 1. AI Strategic Decisions (in demoMode, ALL active civilizations are AI-controlled!)
   for (const f of Object.values(state.factions)) {
-    if (!f.isPlayer && !f.eliminated) runAiFactionTurn(state, f.id);
+    if (!f.eliminated && (state.demoMode || !f.isPlayer)) {
+      runAiFactionTurn(state, f.id);
+    }
   }
 
   state.turn += 1;
@@ -715,12 +760,13 @@ export function advanceTurn(state: GameState): { triggeredCombat: boolean } {
       setTreaty(state, fA, fB, 'war', -35);
     }
 
-    const involvesPlayer = fA === playerFaction.id || fB === playerFaction.id;
+    const involvesPlayer = !state.demoMode && (fA === playerFaction.id || fB === playerFaction.id);
+    const shouldWatchLive = involvesPlayer || Boolean(state.demoMode && options?.watchDemoBattles);
     const attacker = fA === playerFaction.id ? fA : fB === playerFaction.id ? fB : fA;
     const defender = attacker === fA ? fB : fA;
     const combat = startTacticalCombat(state, sys.id, attacker, defender);
 
-    if (involvesPlayer) {
+    if (shouldWatchLive) {
       state.activeCombat = combat;
       return { triggeredCombat: true };
     } else {

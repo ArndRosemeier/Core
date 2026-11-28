@@ -425,4 +425,5 @@ export interface GameState {
   councilTurnsUntilVote: number;
   log: GameLogEntry[];
   victory: VictoryState | null;
+  demoMode?: boolean;
 }

@@ -61,3 +61,43 @@ export function createQuickSiegeSkirmish(settings?: Partial<CampaignSettings>): 
   state.activeCombat = startTacticalCombat(state, enemyArk.systemId, playerId, enemyId);
   return state;
 }
+
+export function createAiDemoCampaign(): GameState {
+  const state = generateCampaign({
+    playerFaction: 'crucible',
+    galaxySize: 'small',
+    factionCount: 4,
+    difficulty: 'veteran',
+    richness: 'abundant',
+  });
+  state.demoMode = true;
+
+  // Reveal entire galaxy to the spectator & equip all 4 AI factions with lively combined-arms fleets
+  const activeFactions = Object.values(state.factions).filter((f) => !f.eliminated);
+  for (const sys of state.systems) {
+    for (const f of activeFactions) {
+      if (!sys.exploredBy.includes(f.id)) sys.exploredBy.push(f.id);
+    }
+  }
+
+  for (const f of activeFactions) {
+    f.resources.alloy += 120;
+    f.resources.flux += 90;
+    if (!f.unlockedTechs.includes('fleet_t2_siege_hull')) f.unlockedTechs.push('fleet_t2_siege_hull');
+    if (!f.unlockedTechs.includes('shadow_t1_cloak')) f.unlockedTechs.push('shadow_t1_cloak');
+    const flt = state.fleets.find((fl) => fl.factionId === f.id);
+    if (flt) {
+      flt.ships.push(
+        createShipInstance(f.id, 'frigate', f),
+        createShipInstance(f.id, 'siege', f)
+      );
+    }
+  }
+
+  state.log.unshift({
+    turn: 1,
+    category: 'comms',
+    text: 'AI vs. AI Spectator Simulation online — 4 World-Ark civilizations competing autonomously across the Shattered Frontier.',
+  });
+  return state;
+}

@@ -13,9 +13,17 @@ import type {
 } from '../game/types.ts';
 import type { ViewMode } from '../render/SceneManager.ts';
 
+export interface DemoUiState {
+  paused: boolean;
+  speed: 1 | 2 | 4;
+  watchBattles: boolean;
+  watchedFactionId: string;
+}
+
 export interface HudCallbacks {
   onNewCampaign: () => void;
   onContinueCampaign: () => void;
+  onWatchAiDemo: () => void;
   onQuickSkirmish: () => void;
   onOpenCodex: () => void;
   onToggleMute: () => void;
@@ -26,6 +34,12 @@ export interface HudCallbacks {
   onEndTurn: () => void;
   onSaveGame: () => void;
   onReturnToTitle: () => void;
+  onDemoTogglePause: () => void;
+  onDemoCycleSpeed: () => void;
+  onDemoToggleWatchBattles: () => void;
+  onDemoFocusFaction: (factionId: string, openArkBay?: boolean) => void;
+  onDemoTakeCommand: () => void;
+  onDemoSkipBattle: () => void;
   onSelectArk: (arkId: string) => void;
   onSelectFleet: (fleetId: string) => void;
   onMoveSelectedArkToSelectedSystem: () => void;
@@ -106,6 +120,10 @@ export function renderTitleHud(container: HTMLElement, isMuted: boolean, cb: Hud
                 </button>`
               : ''
           }
+          <button class="btn btn-cyan" id="btn-title-demo">
+            <span>WATCH AI vs. AI DEMO</span>
+            <span class="mono" style="font-size:11px;letter-spacing:0.12em;">SPECTATE</span>
+          </button>
           <button class="btn" id="btn-title-skirmish">
             <span>3D ARK SIEGE SANDBOX</span>
             <span class="mono" style="font-size:11px;letter-spacing:0.12em;">ENGAGE</span>
@@ -126,6 +144,7 @@ export function renderTitleHud(container: HTMLElement, isMuted: boolean, cb: Hud
   (container.querySelector('#btn-title-new') as HTMLButtonElement).onclick = cb.onNewCampaign;
   const cont = container.querySelector('#btn-title-continue') as HTMLButtonElement | null;
   if (cont) cont.onclick = cb.onContinueCampaign;
+  (container.querySelector('#btn-title-demo') as HTMLButtonElement).onclick = cb.onWatchAiDemo;
   (container.querySelector('#btn-title-skirmish') as HTMLButtonElement).onclick = cb.onQuickSkirmish;
   (container.querySelector('#btn-title-codex') as HTMLButtonElement).onclick = cb.onOpenCodex;
   (container.querySelector('#btn-title-codex-main') as HTMLButtonElement).onclick = cb.onOpenCodex;
@@ -701,3 +720,241 @@ export function renderCombatHud(container: HTMLElement, state: GameState, isMute
     b.onclick = () => cb.onCombatSelectUnit(b.dataset.cunit!);
   });
 }
+
+function buildDemoTopBar(state: GameState, view: ViewMode, demo: DemoUiState, isMuted: boolean): string {
+  return `
+    <header class="panel topbar">
+      <div class="topbar-brand">
+        <div class="topbar-title">CORE</div>
+        <span class="mono" style="font-size:11px;padding:3px 8px;border-radius:3px;background:var(--cyan-dim);border:1px solid rgba(79,209,217,0.45);color:var(--cyan);letter-spacing:0.1em;">
+          AI vs. AI DEMO
+        </span>
+      </div>
+
+      <div class="nav-tabs">
+        <button class="btn btn-sm ${demo.paused ? 'btn-primary' : ''}" id="btn-demo-pause">${demo.paused ? '▶ PLAY' : '❚❚ PAUSE'}</button>
+        <button class="btn btn-sm" id="btn-demo-speed">SPEED: ${demo.speed}×</button>
+        <button class="btn btn-sm ${demo.watchBattles ? 'btn-cyan' : ''}" id="btn-demo-battles">LIVE BATTLES: ${demo.watchBattles ? 'ON' : 'OFF'}</button>
+        <button class="nav-tab ${view === 'galaxy' ? 'active' : ''}" id="tab-demo-galaxy">STAR MAP</button>
+        <button class="nav-tab ${view === 'ark' ? 'active' : ''}" id="tab-demo-ark">INSPECT 3D ARK</button>
+      </div>
+
+      <div class="topbar-right">
+        <span class="turn-chip">TURN ${state.turn}</span>
+        <button class="btn btn-primary btn-sm" id="btn-demo-takeover" title="Take direct player control of the watched civilization">TAKE COMMAND</button>
+        <button class="btn btn-sm" id="btn-demo-mute">${isMuted ? 'MUTE' : 'SFX'}</button>
+        <button class="btn btn-sm" id="btn-demo-exit">TITLE</button>
+      </div>
+    </header>
+  `;
+}
+
+function wireDemoTopBar(container: HTMLElement, cb: HudCallbacks): void {
+  (container.querySelector('#btn-demo-pause') as HTMLButtonElement).onclick = cb.onDemoTogglePause;
+  (container.querySelector('#btn-demo-speed') as HTMLButtonElement).onclick = cb.onDemoCycleSpeed;
+  (container.querySelector('#btn-demo-battles') as HTMLButtonElement).onclick = cb.onDemoToggleWatchBattles;
+  (container.querySelector('#tab-demo-galaxy') as HTMLButtonElement).onclick = () => cb.onSwitchView('galaxy');
+  (container.querySelector('#tab-demo-ark') as HTMLButtonElement).onclick = () => cb.onSwitchView('ark');
+  (container.querySelector('#btn-demo-takeover') as HTMLButtonElement).onclick = cb.onDemoTakeCommand;
+  (container.querySelector('#btn-demo-mute') as HTMLButtonElement).onclick = cb.onToggleMute;
+  (container.querySelector('#btn-demo-exit') as HTMLButtonElement).onclick = cb.onReturnToTitle;
+}
+
+export function renderDemoGalaxyHud(
+  container: HTMLElement,
+  state: GameState,
+  demo: DemoUiState,
+  isMuted: boolean,
+  cb: HudCallbacks
+): void {
+  const activeFactions = Object.values(state.factions)
+    .filter((f) => !f.eliminated)
+    .sort((a, b) => {
+      const sA = state.fleets.filter((fl) => fl.factionId === a.id).reduce((s, fl) => s + fl.ships.length, 0);
+      const sB = state.fleets.filter((fl) => fl.factionId === b.id).reduce((s, fl) => s + fl.ships.length, 0);
+      return sB - sA || b.resources.alloy - a.resources.alloy;
+    });
+
+  container.innerHTML = `
+    <div class="star-labels-layer" id="star-labels-layer"></div>
+    ${buildDemoTopBar(state, 'galaxy', demo, isMuted)}
+
+    <aside class="panel side-left">
+      <div class="section-title">
+        <span>LIVE CIVILIZATIONS</span>
+        <span class="mono" style="font-size:10px;color:var(--text-muted);">CLICK TO FOCUS</span>
+      </div>
+
+      ${activeFactions
+        .map((f) => {
+          const def = FACTIONS[f.id];
+          const arks = state.arks.filter((a) => a.factionId === f.id);
+          const ships = state.fleets.filter((fl) => fl.factionId === f.id).reduce((s, fl) => s + fl.ships.length, 0);
+          const systemsHeld = state.systems.filter((sy) => sy.harvesterOwner === f.id).length;
+          const totalMines = arks.reduce((s, a) => s + a.minesCurrent, 0);
+          const isWatched = demo.watchedFactionId === f.id;
+          return `
+            <div class="unit-item ${isWatched ? 'selected' : ''}" data-demo-fac="${f.id}" style="cursor:pointer;">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <img src="${resolveAssetUrl(def.portrait)}" alt="${def.leaderName}" style="width:42px;height:42px;border-radius:4px;object-fit:cover;border:1px solid ${def.primaryColor};" />
+                <div style="flex:1;min-width:0;">
+                  <strong style="color:${def.primaryColor};font-family:var(--font-heading);font-size:14px;">${def.name}</strong>
+                  <div class="mono" style="font-size:10px;color:var(--text-secondary);">
+                    ${arks.length} Ark · ${ships} Ships · ${systemsHeld} Rigs · ${totalMines} Mines
+                  </div>
+                  <div class="mono" style="font-size:10px;color:var(--text-muted);">
+                    ${Math.floor(f.resources.alloy)} Alloy · ${f.unlockedTechs.length} Techs
+                  </div>
+                </div>
+                <button class="btn btn-sm" data-demo-ark="${f.id}" style="padding:4px 7px;font-size:10px;">3D ARK</button>
+              </div>
+            </div>
+          `;
+        })
+        .join('')}
+
+      <div class="divider"></div>
+      <div style="font-size:12px;color:var(--text-secondary);line-height:1.5;">
+        Drag to orbit the 3D frontier, click any civilization to follow its World-Ark, or click <strong class="text-amber">TAKE COMMAND</strong> to jump straight into the driver's seat.
+      </div>
+    </aside>
+
+    <aside class="panel side-right">
+      <div class="section-title">
+        <span>GALACTIC FEED</span>
+        <span class="mono" style="font-size:10px;color:var(--cyan);">${demo.paused ? 'PAUSED' : 'LIVE'}</span>
+      </div>
+      <div class="log-list" style="max-height:420px;">
+        ${state.log
+          .slice(0, 18)
+          .map((e) => `<div class="log-entry ${e.category}"><span class="mono" style="opacity:0.6;">[T${e.turn}]</span> ${e.text}</div>`)
+          .join('')}
+      </div>
+    </aside>
+  `;
+
+  wireDemoTopBar(container, cb);
+
+  container.querySelectorAll<HTMLElement>('[data-demo-fac]').forEach((el) => {
+    el.onclick = () => cb.onDemoFocusFaction(el.dataset.demoFac!, false);
+  });
+  container.querySelectorAll<HTMLButtonElement>('[data-demo-ark]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      cb.onDemoFocusFaction(btn.dataset.demoArk!, true);
+    };
+  });
+}
+
+export function renderDemoArkHud(
+  container: HTMLElement,
+  state: GameState,
+  demo: DemoUiState,
+  isMuted: boolean,
+  cb: HudCallbacks
+): void {
+  const ark =
+    state.arks.find((a) => a.factionId === demo.watchedFactionId) ??
+    state.arks[0];
+  if (!ark) return;
+  const fDef = FACTIONS[ark.factionId];
+  const fState = state.factions[ark.factionId];
+  const stats = computeArkStats(ark, fState);
+  const activeFactions = Object.values(state.factions).filter((f) => !f.eliminated);
+
+  container.innerHTML = `
+    ${buildDemoTopBar(state, 'ark', demo, isMuted)}
+
+    <aside class="panel ark-bay-left">
+      <div class="section-title">
+        <span style="color:${fDef.primaryColor};">${ark.name}</span>
+        <span class="mono" style="font-size:10px;color:var(--text-muted);">AI CONTROLLED</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">
+        <img src="${resolveAssetUrl(fDef.portrait)}" alt="${fDef.leaderName}" style="width:46px;height:46px;border-radius:4px;object-fit:cover;border:1px solid ${fDef.primaryColor};" />
+        <div>
+          <strong style="color:${fDef.primaryColor};">${fDef.name}</strong>
+          <div class="mono" style="font-size:11px;color:var(--text-secondary);">${ark.modules.length} Sculpted Modules</div>
+        </div>
+      </div>
+
+      <div class="stat-row"><span class="text-muted">Power Grid</span><span class="mono text-amber">${stats.powerGen} / ${stats.powerUse}</span></div>
+      <div class="stat-row"><span class="text-muted">Hull Integrity</span><span class="mono text-bio">${stats.totalHp} / ${stats.maxHp}</span></div>
+      <div class="stat-row"><span class="text-muted">Smart Mines</span><span class="mono text-danger">${ark.minesCurrent} / ${stats.mineCap} (${ark.mineDoctrine.toUpperCase()})</span></div>
+      <div class="stat-row"><span class="text-muted">Crawl Speed</span><span class="mono">${Math.round(stats.strategicSpeed * 100)}% lane/turn</span></div>
+
+      <div class="divider"></div>
+      <div class="section-title">SWITCH OBSERVED ARK</div>
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        ${activeFactions
+          .map(
+            (f) =>
+              `<button class="btn btn-sm ${f.id === ark.factionId ? 'btn-primary' : ''}" data-demo-switch="${f.id}">${FACTIONS[f.id].name}</button>`
+          )
+          .join('')}
+      </div>
+    </aside>
+  `;
+
+  wireDemoTopBar(container, cb);
+  container.querySelectorAll<HTMLButtonElement>('[data-demo-switch]').forEach((b) => {
+    b.onclick = () => cb.onDemoFocusFaction(b.dataset.demoSwitch!, true);
+  });
+}
+
+export function renderDemoCombatHud(
+  container: HTMLElement,
+  state: GameState,
+  demo: DemoUiState,
+  isMuted: boolean,
+  cb: HudCallbacks
+): void {
+  const combat = state.activeCombat;
+  if (!combat) return;
+  const atkDef = FACTIONS[combat.attackerFactionId];
+  const defDef = FACTIONS[combat.defenderFactionId];
+  const phaseLabel =
+    combat.phase === 'resolved'
+      ? `VICTOR: ${combat.winnerFactionId ? FACTIONS[combat.winnerFactionId].name.toUpperCase() : 'DRAW'}`
+      : combat.phase === 'player_turn'
+        ? `${atkDef.name.toUpperCase()} SALVO`
+        : combat.phase === 'ai_turn'
+          ? `${defDef.name.toUpperCase()} COUNTER-FIRE`
+          : 'AUTONOMOUS SMART-MINE SWARM';
+
+  container.innerHTML = `
+    <div class="star-labels-layer" id="combat-badges-layer"></div>
+
+    <div class="panel combat-top">
+      <div>
+        <div class="mono text-cyan" style="font-size:11px;letter-spacing:0.14em;">AI vs. AI LIVE BATTLE · ROUND ${combat.round} · ${phaseLabel}</div>
+        <strong style="font-family:var(--font-display);font-size:17px;letter-spacing:0.08em;">
+          <span style="color:${atkDef.primaryColor};">${atkDef.name}</span>
+          <span style="color:var(--text-muted);margin:0 8px;">vs</span>
+          <span style="color:${defDef.primaryColor};">${defDef.name}</span>
+          <span style="color:var(--text-muted);margin-left:8px;font-size:13px;">@ ${combat.systemName}</span>
+        </strong>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-sm ${demo.paused ? 'btn-primary' : ''}" id="btn-demo-cbt-pause">${demo.paused ? '▶ PLAY' : '❚❚ PAUSE'}</button>
+        <button class="btn btn-cyan btn-sm" id="btn-demo-cbt-skip">SKIP TO MAP</button>
+        <button class="btn btn-sm" id="btn-demo-cbt-mute">${isMuted ? 'MUTE' : 'SFX'}</button>
+      </div>
+    </div>
+
+    <div class="panel combat-bottom-right">
+      <div class="section-title">LIVE BATTLE TELEMETRY</div>
+      <div class="log-list" style="max-height:190px;">
+        ${combat.log
+          .slice(0, 12)
+          .map((l) => `<div class="log-entry combat">${l}</div>`)
+          .join('')}
+      </div>
+    </div>
+  `;
+
+  (container.querySelector('#btn-demo-cbt-pause') as HTMLButtonElement).onclick = cb.onDemoTogglePause;
+  (container.querySelector('#btn-demo-cbt-skip') as HTMLButtonElement).onclick = cb.onDemoSkipBattle;
+  (container.querySelector('#btn-demo-cbt-mute') as HTMLButtonElement).onclick = cb.onToggleMute;
+}
+

@@ -290,7 +290,7 @@ export class GalaxyScene {
 
     // 5. Render 3D Strike Fleets & Cloaked Ghost Runners
     for (const flt of state.fleets) {
-      if (flt.isCloaked && flt.factionId !== playerId && !flt.spottedBy.includes(playerId)) continue;
+      if (!state.demoMode && flt.isCloaked && flt.factionId !== playerId && !flt.spottedBy.includes(playerId)) continue;
       const sys = byId.get(flt.systemId);
       if (!sys) continue;
       const fCol = FACTIONS[flt.factionId].primaryColor;
@@ -298,7 +298,7 @@ export class GalaxyScene {
       const shipMesh = buildShip3DMesh(leadClass, fCol);
       shipMesh.scale.setScalar(0.82);
 
-      const angleOffset = flt.factionId === playerId ? -0.9 : 2.2;
+      const angleOffset = flt.factionId === playerId ? -0.9 : (flt.factionId.charCodeAt(0) % 5) * 1.15;
       const offsetDist = flt.isCloaked ? 2.15 : 1.55;
       shipMesh.position.set(
         sys.x + Math.cos(angleOffset) * offsetDist,
@@ -307,8 +307,8 @@ export class GalaxyScene {
       );
       this.dynamicGroup.add(shipMesh);
 
-      // Planned fleet route line
-      if (flt.factionId === playerId && flt.path.length > 0) {
+      // Planned fleet route line (show player routes, or all faction routes in Spectator Demo Mode!)
+      if ((flt.factionId === playerId || state.demoMode) && flt.path.length > 0) {
         const pts = [new THREE.Vector3(sys.x, sys.y + 0.25, sys.z)];
         for (const pid of flt.path) {
           const ps = byId.get(pid);
@@ -316,7 +316,14 @@ export class GalaxyScene {
         }
         const routeGeo = new THREE.BufferGeometry().setFromPoints(pts);
         this.dynamicGroup.add(
-          new THREE.Line(routeGeo, new THREE.LineBasicMaterial({ color: 0x4fd1d9, transparent: true, opacity: 0.9 }))
+          new THREE.Line(
+            routeGeo,
+            new THREE.LineBasicMaterial({
+              color: state.demoMode ? new THREE.Color(fCol) : 0x4fd1d9,
+              transparent: true,
+              opacity: state.demoMode ? 0.65 : 0.9,
+            })
+          )
         );
       }
     }
