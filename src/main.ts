@@ -3,6 +3,7 @@ import { resolveAssetUrl } from './assetsResolver.ts';
 import { audioManager } from './audio/AudioManager.ts';
 import { ARK_MODULES } from './game/data/modules.ts';
 import { FACTIONS } from './game/data/factions.ts';
+import { getAiSuggestion, type AdvisorActionPayload, type AiSuggestion } from './game/engine/advisor.ts';
 import {
   applyCombatResultsToCampaign,
   autoResolveCombat,
@@ -21,6 +22,16 @@ import {
   loadGameState,
   saveGameState,
 } from './game/engine/saveLoad.ts';
+import {
+  createTutorialCampaign,
+  ensureTutorialCombatMines,
+  exitTutorial,
+  getCurrentTutorialStep,
+  launchTutorialSkirmish,
+  recordTutorialEvent,
+  skipTutorialStep,
+  type TutorialEventKind,
+} from './game/engine/tutorial.ts';
 import {
   advanceTurn,
   buildArkModule,
@@ -72,6 +83,8 @@ class CoreGameApp {
   private state: GameState | null = null;
   private selectedBuildDefId: string | null = 'armor_bulkhead';
   private inspectedArkCell: { x: number; y: number } | null = null;
+  private advisorOpen = false;
+  private advisorSuggestion: AiSuggestion | null = null;
   private demoTimerId: number | null = null;
   private demoState: DemoUiState = {
     paused: false,
@@ -156,7 +169,15 @@ class CoreGameApp {
     return {
       closeModal: () => this.closeModal(),
       startCampaign: (settings) => this.startNewCampaign(settings),
-      onStateChanged: () => this.refreshActiveView(),
+      onStateChanged: () => {
+        if (this.state && !this.state.demoMode) {
+          const playerId = this.state.settings.playerFaction;
+          if (this.state.factions[playerId]?.activeTechId) {
+            this.notifyTutorial('tech_selected');
+          }
+        }
+        this.refreshActiveView();
+      },
       playClick: () => audioManager.playSfx('ui_click', 0.8),
       playComms: () => audioManager.playSfx('comms_hail', 0.75),
       showToast: (msg, tone) => this.showToast(msg, tone),
@@ -171,6 +192,10 @@ class CoreGameApp {
         audioManager.playSfx('ui_click');
         this.openModal((el) => renderCampaignSetupModal(el, this.lastSettings, this.modalActions));
       },
+      onStartTutorial: () => {
+        audioManager.playSfx('turn_chime');
+        this.startTutorialCampaign();
+      },
       onContinueCampaign: () => {
         audioManager.playSfx('turn_chime');
         const loaded = loadGameState();
@@ -179,6 +204,8 @@ class CoreGameApp {
           return;
         }
         this.stopDemoLoop();
+        this.advisorOpen = false;
+        this.advisorSuggestion = null;
         this.state = loaded;
         this.state.demoMode = false;
         this.enterCampaignMode();
@@ -186,6 +213,67 @@ class CoreGameApp {
       onWatchAiDemo: () => {
         audioManager.playSfx('turn_chime');
         this.startAiDemo();
+      },
+      onToggleAdvisor: () => {
+        if (!this.state || this.state.demoMode) return;
+        audioManager.playSfx('ecm_sweep', 0.6);
+        this.advisorOpen = !this.advisorOpen;
+        if (this.advisorOpen) {
+          this.recomputeAdvisorSuggestion();
+          const mode = this.sceneManager.getMode();
+          if (mode === 'combat') this.notifyTutorial('combat_ask_ai');
+          else this.notifyTutorial('ask_ai_opened');
+        } else {
+          this.advisorSuggestion = null;
+        }
+        this.refreshActiveView();
+      },
+      onRefreshAdvisor: () => {
+        if (!this.state || this.state.demoMode) return;
+        audioManager.playSfx('ui_click', 0.75);
+        this.advisorOpen = true;
+        this.recomputeAdvisorSuggestion();
+        this.refreshActiveView();
+      },
+      onCloseAdvisor: () => {
+        audioManager.playSfx('ui_click', 0.65);
+        this.advisorOpen = false;
+        this.advisorSuggestion = null;
+        this.refreshActiveView();
+      },
+      onExecuteAdvisor: () => {
+        if (!this.advisorSuggestion?.actionPayload) return;
+        this.executeAdvisorAction(this.advisorSuggestion.actionPayload);
+      },
+      onTutorialSkip: () => {
+        if (!this.state) return;
+        audioManager.playSfx('ui_click', 0.75);
+        const res = skipTutorialStep(this.state);
+        if (res.completed) {
+          this.showToast('Tutorial completed! Full Shattered Frontier sandbox unlocked.', 'cyan');
+        }
+        saveGameState(this.state);
+        this.refreshActiveView();
+      },
+      onTutorialFocus: () => {
+        audioManager.playSfx('ui_click', 0.75);
+        this.handleTutorialFocus();
+      },
+      onTutorialExit: () => {
+        if (!this.state) return;
+        audioManager.playSfx('ui_click', 0.7);
+        exitTutorial(this.state);
+        saveGameState(this.state);
+        this.showToast('Tutorial dismissed—continue commanding freely in sandbox mode.', 'amber');
+        this.refreshActiveView();
+      },
+      onTutorialLaunchSkirmish: () => {
+        if (!this.state) return;
+        audioManager.playSfx('comms_hail', 0.85);
+        if (launchTutorialSkirmish(this.state)) {
+          this.enterCombatMode();
+          this.showToast('Tutorial 3D Skirmish engaged! Try ECM Mine-Sweep, flanking, or ASK AI → EXECUTE.', 'cyan');
+        }
       },
       onDemoTogglePause: () => {
         audioManager.playSfx('ui_click', 0.7);
@@ -238,6 +326,8 @@ class CoreGameApp {
       },
       onQuickSkirmish: () => {
         audioManager.playSfx('comms_hail');
+        this.advisorOpen = false;
+        this.advisorSuggestion = null;
         this.state = createQuickSiegeSkirmish(this.lastSettings);
         this.enterCombatMode();
         this.showToast('3D Ark Siege Sandbox ready! Use Aegis Sweepers to clear smart mines, then hammer the Ark with Siege Cruisers.', 'cyan');
@@ -278,6 +368,8 @@ class CoreGameApp {
         const res = advanceTurn(this.state);
         saveGameState(this.state);
         if (res.triggeredCombat && this.state.activeCombat) {
+          ensureTutorialCombatMines(this.state);
+          this.notifyTutorial('combat_started');
           this.enterCombatMode();
           return;
         }
@@ -288,6 +380,8 @@ class CoreGameApp {
         if (this.state.pendingCommsFactionId) {
           audioManager.playSfx('comms_hail');
           this.showToast(`Incoming Hyperspace Comms hail from ${FACTIONS[this.state.pendingCommsFactionId].name}!`, 'danger');
+        } else if (getCurrentTutorialStep(this.state)?.id === 'advance_or_skirmish') {
+          this.showToast('Turn advanced! Click LAUNCH TUTORIAL SKIRMISH in the Mentor Banner to jump straight into 3D Combat.', 'cyan');
         }
         this.refreshActiveView();
       },
@@ -335,7 +429,10 @@ class CoreGameApp {
         const res = setFleetDestination(this.state, this.state.selectedFleetId, this.state.selectedSystemId);
         audioManager.playSfx('ui_click');
         if (!res.ok) this.showToast(res.reason ?? 'Cannot move fleet', 'danger');
-        else this.showToast('Strike Fleet jump vector plotted.', 'cyan');
+        else {
+          this.showToast('Strike Fleet jump vector plotted.', 'cyan');
+          this.notifyTutorial('fleet_route_plotted');
+        }
         this.refreshActiveView();
       },
       onDeploySensorRelay: () => {
@@ -391,6 +488,7 @@ class CoreGameApp {
         if (setArkMineDoctrine(this.state, this.state.selectedArkId, doc)) {
           audioManager.playSfx('ecm_sweep', 0.7);
           this.showToast(`Smart-Mine perimeter switched to ${doc.toUpperCase()} doctrine.`, 'cyan');
+          this.notifyTutorial('mine_doctrine_changed');
           this.refreshActiveView();
         }
       },
@@ -399,7 +497,10 @@ class CoreGameApp {
         const res = queueShipConstruction(this.state, this.state.selectedArkId, classId);
         audioManager.playSfx('module_build', 0.7);
         if (!res.ok) this.showToast(res.reason ?? 'Cannot queue ship', 'danger');
-        else this.showToast(`Queued ship construction in Ark Drydock.`, 'cyan');
+        else {
+          this.showToast(`Queued ship construction in Ark Drydock.`, 'cyan');
+          this.notifyTutorial('ship_queued');
+        }
         this.refreshActiveView();
       },
       onCommissionDaughterArk: () => {
@@ -417,6 +518,7 @@ class CoreGameApp {
         const ok = triggerEcmMineSweep(this.state, this.state.activeCombat, this.state.activeCombat.selectedUnitUid);
         if (ok) {
           audioManager.playSfx('ecm_sweep', 0.9);
+          this.notifyTutorial('combat_action');
           this.refreshCombatView();
         } else {
           this.showToast('No hostile smart mines within 2 hexes of this Sweeper.', 'amber');
@@ -463,6 +565,8 @@ class CoreGameApp {
 
   private startNewCampaign(settings: CampaignSettings): void {
     this.stopDemoLoop();
+    this.advisorOpen = false;
+    this.advisorSuggestion = null;
     this.lastSettings = { ...settings };
     this.state = generateCampaign(settings);
     saveGameState(this.state);
@@ -472,8 +576,231 @@ class CoreGameApp {
     this.showToast(`Welcome aboard, Commander. Click Ark Bay to expand your World-Ark, or right-click stars to send fleets.`, 'amber');
   }
 
+  private startTutorialCampaign(): void {
+    this.stopDemoLoop();
+    this.advisorOpen = false;
+    this.advisorSuggestion = null;
+    this.closeModal();
+    this.state = createTutorialCampaign();
+    saveGameState(this.state);
+    this.enterCampaignMode();
+    this.showToast('Guided Tutorial ready! Follow the Mentor Banner below to master CORE.', 'cyan');
+  }
+
+  private notifyTutorial(event: TutorialEventKind, detail?: { systemId?: string }): void {
+    if (!this.state?.tutorial?.active) return;
+    const res = recordTutorialEvent(this.state, event, detail);
+    if (res.completed) {
+      audioManager.playSfx('turn_chime', 0.9);
+      this.showToast('TUTORIAL COMPLETE! You have graduated to full Shattered Frontier command.', 'cyan');
+      saveGameState(this.state);
+    } else if (res.advanced && res.stepTitle) {
+      audioManager.playSfx('turn_chime', 0.55);
+      this.showToast(`Step complete! Next: ${res.stepTitle}`, 'cyan');
+      saveGameState(this.state);
+    }
+  }
+
+  private handleTutorialFocus(): void {
+    if (!this.state) return;
+    const step = getCurrentTutorialStep(this.state);
+    if (!step) return;
+    const tut = this.state.tutorial!;
+
+    if (step.preferredView === 'galaxy' && this.sceneManager.getMode() !== 'galaxy' && !this.state.activeCombat) {
+      this.switchView('galaxy');
+    } else if (step.preferredView === 'ark' && this.sceneManager.getMode() !== 'ark' && !this.state.activeCombat) {
+      this.switchView('ark');
+    }
+
+    if (step.id === 'survey_map' || step.id === 'plot_fleet') {
+      const target = this.state.systems.find((s) => s.id === tut.targetSystemId);
+      if (target) {
+        this.state.selectedSystemId = target.id;
+        this.sceneManager.galaxyScene.focusSystem(target);
+        if (step.id === 'survey_map') {
+          this.notifyTutorial('select_system', { systemId: target.id });
+        }
+        this.refreshActiveView();
+      }
+    } else if (step.id === 'advance_or_skirmish') {
+      const skSys = this.state.systems.find((s) => s.id === tut.skirmishSystemId);
+      if (skSys && this.sceneManager.getMode() === 'galaxy') {
+        this.state.selectedSystemId = skSys.id;
+        this.sceneManager.galaxyScene.focusSystem(skSys);
+        this.refreshActiveView();
+      }
+    }
+
+    if (step.highlightSelector) {
+      const targetEl = this.uiLayer.querySelector<HTMLElement>(step.highlightSelector);
+      if (targetEl) {
+        targetEl.classList.remove('tutorial-focus-pulse');
+        void targetEl.offsetWidth;
+        targetEl.classList.add('tutorial-focus-pulse');
+        window.setTimeout(() => targetEl.classList.remove('tutorial-focus-pulse'), 2800);
+      }
+    }
+  }
+
+  private recomputeAdvisorSuggestion(): void {
+    if (!this.state || this.state.demoMode || !this.advisorOpen) {
+      this.advisorSuggestion = null;
+      return;
+    }
+    const mode = this.sceneManager.getMode();
+    if (mode === 'title') {
+      this.advisorSuggestion = null;
+      return;
+    }
+    this.advisorSuggestion = getAiSuggestion(this.state, mode);
+  }
+
+  private executeAdvisorAction(payload: AdvisorActionPayload): void {
+    if (!this.state || this.state.demoMode) return;
+    switch (payload.type) {
+      case 'combat_ecm_sweep': {
+        const combat = this.state.activeCombat;
+        if (!combat) return;
+        combat.selectedUnitUid = payload.unitUid;
+        if (triggerEcmMineSweep(this.state, combat, payload.unitUid)) {
+          audioManager.playSfx('ecm_sweep', 0.9);
+          this.notifyTutorial('combat_action');
+          this.showToast('Advisor executed ECM Mine-Sweep!', 'cyan');
+        }
+        this.refreshCombatView();
+        return;
+      }
+      case 'combat_fire': {
+        const combat = this.state.activeCombat;
+        if (!combat) return;
+        combat.selectedUnitUid = payload.actorUid;
+        const actor = combat.units.find((u) => u.uid === payload.actorUid);
+        if (fireAtCombatUnit(this.state, combat, payload.actorUid, payload.targetUid)) {
+          audioManager.playSfx(actor?.isSiege ? 'railgun_fire' : 'laser_fire', 0.85);
+          this.notifyTutorial('combat_action');
+        }
+        this.refreshCombatView();
+        return;
+      }
+      case 'combat_move': {
+        const combat = this.state.activeCombat;
+        if (!combat) return;
+        combat.selectedUnitUid = payload.unitUid;
+        const moved = moveCombatUnit(combat, payload.unitUid, payload.hex);
+        if (moved) {
+          audioManager.playSfx('ui_click', 0.65);
+          this.notifyTutorial('combat_action');
+          if (payload.thenEcmSweep) {
+            if (triggerEcmMineSweep(this.state, combat, payload.unitUid)) {
+              audioManager.playSfx('ecm_sweep', 0.9);
+            }
+          } else if (payload.thenFireTargetUid) {
+            const actor = combat.units.find((u) => u.uid === payload.unitUid);
+            if (fireAtCombatUnit(this.state, combat, payload.unitUid, payload.thenFireTargetUid)) {
+              audioManager.playSfx(actor?.isSiege ? 'railgun_fire' : 'laser_fire', 0.85);
+            }
+          }
+        }
+        this.refreshCombatView();
+        return;
+      }
+      case 'combat_end_round':
+        this.hudCallbacks.onCombatEndRound();
+        return;
+      case 'combat_retreat':
+        this.hudCallbacks.onCombatRetreat();
+        return;
+      case 'ark_repair':
+        this.state.selectedArkId = payload.arkId;
+        this.hudCallbacks.onRepairArk();
+        return;
+      case 'ark_build_module': {
+        this.state.selectedArkId = payload.arkId;
+        const res = buildArkModule(this.state, payload.arkId, payload.defId, payload.x, payload.y);
+        if (res.ok) {
+          audioManager.playSfx('module_build', 0.85);
+          this.inspectedArkCell = { x: payload.x, y: payload.y };
+          this.showToast(`Advisor welded ${ARK_MODULES[payload.defId]?.name ?? payload.defId} at (${payload.x}, ${payload.y}).`, 'amber');
+          this.notifyTutorial('module_built');
+        } else {
+          this.showToast(res.reason ?? 'Could not build module.', 'danger');
+        }
+        this.refreshActiveView();
+        return;
+      }
+      case 'ark_queue_ship':
+        this.state.selectedArkId = payload.arkId;
+        this.hudCallbacks.onQueueShip(payload.classId);
+        return;
+      case 'ark_change_doctrine':
+        this.state.selectedArkId = payload.arkId;
+        this.hudCallbacks.onChangeMineDoctrine(payload.doctrine);
+        return;
+      case 'galaxy_open_tech':
+        this.hudCallbacks.onOpenTech();
+        return;
+      case 'galaxy_open_comms': {
+        audioManager.playSfx('comms_hail', 0.85);
+        const pending = payload.factionId ?? this.state.pendingCommsFactionId;
+        this.state.pendingCommsFactionId = null;
+        this.openModal((el) => renderHyperspaceCommsModal(el, this.state!, pending, this.modalActions));
+        return;
+      }
+      case 'galaxy_move_fleet': {
+        this.state.selectedFleetId = payload.fleetId;
+        this.state.selectedSystemId = payload.systemId;
+        const res = setFleetDestination(this.state, payload.fleetId, payload.systemId);
+        if (res.ok) {
+          audioManager.playSfx('ui_click');
+          const sys = this.state.systems.find((s) => s.id === payload.systemId);
+          if (sys && this.sceneManager.getMode() === 'galaxy') {
+            this.sceneManager.galaxyScene.focusSystem(sys);
+          }
+          this.showToast(`Advisor plotted fleet route to ${sys?.name ?? payload.systemId}.`, 'cyan');
+          this.notifyTutorial('fleet_route_plotted');
+        } else {
+          this.showToast(res.reason ?? 'Cannot plot route.', 'danger');
+        }
+        this.refreshActiveView();
+        return;
+      }
+      case 'galaxy_move_ark': {
+        this.state.selectedArkId = payload.arkId;
+        this.state.selectedSystemId = payload.systemId;
+        const res = setArkDestination(this.state, payload.arkId, payload.systemId);
+        if (res.ok) {
+          audioManager.playSfx('turn_chime', 0.65);
+          const sys = this.state.systems.find((s) => s.id === payload.systemId);
+          if (sys && this.sceneManager.getMode() === 'galaxy') {
+            this.sceneManager.galaxyScene.focusSystem(sys);
+          }
+          this.showToast(`World-Ark crawl plotted to ${sys?.name ?? payload.systemId}.`, 'amber');
+        } else {
+          this.showToast(res.reason ?? 'Cannot move Ark.', 'danger');
+        }
+        this.refreshActiveView();
+        return;
+      }
+      case 'galaxy_split_ghost':
+        this.hudCallbacks.onSplitGhostCell(payload.fleetId);
+        return;
+      case 'galaxy_stealth_op':
+        this.hudCallbacks.onRunStealthOp(payload.fleetId, payload.mission);
+        return;
+      case 'galaxy_open_ark_bay':
+        this.switchView('ark');
+        return;
+      case 'galaxy_end_turn':
+        this.hudCallbacks.onEndTurn();
+        return;
+    }
+  }
+
   private startAiDemo(): void {
     this.stopDemoLoop();
+    this.advisorOpen = false;
+    this.advisorSuggestion = null;
     this.closeModal();
     this.state = createAiDemoCampaign();
     this.demoState = {
@@ -604,6 +931,9 @@ class CoreGameApp {
 
   private enterTitleMode(): void {
     this.stopDemoLoop();
+    this.advisorOpen = false;
+    this.advisorSuggestion = null;
+    this.toastLayer.classList.remove('above-tutorial');
     this.closeModal();
     this.clearOverlayPools();
     this.titleBackdropLayer.style.display = 'block';
@@ -637,6 +967,9 @@ class CoreGameApp {
     this.clearOverlayPools();
     this.sceneManager.setMode(view);
     audioManager.setMusic('frontier');
+    if (view === 'ark' && !this.state.demoMode) {
+      this.notifyTutorial('view_ark');
+    }
     this.refreshActiveView();
   }
 
@@ -654,6 +987,9 @@ class CoreGameApp {
   private finishCombatAndReturn(): void {
     if (!this.state?.activeCombat) return;
     applyCombatResultsToCampaign(this.state, this.state.activeCombat);
+    this.advisorOpen = false;
+    this.advisorSuggestion = null;
+    this.notifyTutorial('combat_finished');
     saveGameState(this.state);
     this.closeModal();
     this.switchView('galaxy');
@@ -665,6 +1001,7 @@ class CoreGameApp {
   private refreshActiveView(): void {
     const mode = this.sceneManager.getMode();
     if (mode === 'title') {
+      this.toastLayer.classList.remove('above-tutorial');
       renderTitleHud(this.uiLayer, audioManager.isMuted(), this.hudCallbacks);
       return;
     }
@@ -673,12 +1010,19 @@ class CoreGameApp {
       this.refreshCombatView();
       return;
     }
+    this.toastLayer.classList.toggle('above-tutorial', Boolean(getCurrentTutorialStep(this.state) && !this.state.demoMode));
+    if (this.advisorOpen && !this.state.demoMode) {
+      this.recomputeAdvisorSuggestion();
+    } else {
+      this.advisorSuggestion = null;
+    }
+
     if (mode === 'galaxy') {
       this.sceneManager.syncGalaxy(this.state);
       if (this.state.demoMode) {
         renderDemoGalaxyHud(this.uiLayer, this.state, this.demoState, audioManager.isMuted(), this.hudCallbacks);
       } else {
-        renderGalaxyHud(this.uiLayer, this.state, audioManager.isMuted(), this.hudCallbacks);
+        renderGalaxyHud(this.uiLayer, this.state, audioManager.isMuted(), this.advisorSuggestion, this.hudCallbacks);
       }
       this.starLabelEls.clear();
     } else if (mode === 'ark') {
@@ -705,6 +1049,7 @@ class CoreGameApp {
           this.selectedBuildDefId,
           this.inspectedArkCell,
           audioManager.isMuted(),
+          this.advisorSuggestion,
           this.hudCallbacks
         );
       }
@@ -713,13 +1058,19 @@ class CoreGameApp {
 
   private refreshCombatView(): void {
     if (!this.state?.activeCombat) return;
+    this.toastLayer.classList.toggle('above-tutorial', Boolean(getCurrentTutorialStep(this.state) && !this.state.demoMode));
     this.sceneManager.syncCombat(this.state, this.state.activeCombat);
     if (this.state.demoMode) {
       renderDemoCombatHud(this.uiLayer, this.state, this.demoState, audioManager.isMuted(), this.hudCallbacks);
       this.combatBadgeEls.clear();
       return;
     }
-    renderCombatHud(this.uiLayer, this.state, audioManager.isMuted(), this.hudCallbacks);
+    if (this.advisorOpen) {
+      this.recomputeAdvisorSuggestion();
+    } else {
+      this.advisorSuggestion = null;
+    }
+    renderCombatHud(this.uiLayer, this.state, audioManager.isMuted(), this.advisorSuggestion, this.hudCallbacks);
     this.combatBadgeEls.clear();
     if (this.state.activeCombat.phase === 'resolved') {
       this.openModal((el) => renderCombatResultModal(el, this.state!, this.modalActions));
@@ -735,6 +1086,7 @@ class CoreGameApp {
     if (fleetHere) this.state.selectedFleetId = fleetHere.id;
     const arkHere = this.state.arks.find((a) => a.systemId === systemId && a.factionId === playerId);
     if (arkHere) this.state.selectedArkId = arkHere.id;
+    this.notifyTutorial('select_system', { systemId });
     this.refreshActiveView();
   }
 
@@ -747,6 +1099,7 @@ class CoreGameApp {
         audioManager.playSfx('ui_click');
         const name = this.state.systems.find((s) => s.id === systemId)?.name ?? systemId;
         this.showToast(`Fleet route plotted to ${name}.`, 'cyan');
+        this.notifyTutorial('fleet_route_plotted');
         this.refreshActiveView();
         return;
       }
@@ -771,6 +1124,7 @@ class CoreGameApp {
         audioManager.playSfx('module_build', 0.85);
         this.inspectedArkCell = { x, y };
         this.showToast(`Welded ${ARK_MODULES[this.selectedBuildDefId]?.name} onto ${ark.name}.`, 'amber');
+        this.notifyTutorial('module_built');
         this.refreshActiveView();
       } else {
         this.showToast(res.reason ?? 'Cannot place module there.', 'danger');
@@ -800,6 +1154,7 @@ class CoreGameApp {
       const ok = fireAtCombatUnit(this.state, combat, sel.uid, clickedUnit.uid);
       if (ok) {
         audioManager.playSfx(sel.isSiege ? 'railgun_fire' : 'laser_fire', 0.85);
+        this.notifyTutorial('combat_action');
         this.refreshCombatView();
       } else {
         this.showToast(sel.hasFired ? 'Unit already fired this round.' : 'Target out of weapon range.', 'amber');
@@ -811,6 +1166,7 @@ class CoreGameApp {
     if (!clickedUnit) {
       if (moveCombatUnit(combat, sel.uid, hex)) {
         audioManager.playSfx('ui_click', 0.6);
+        this.notifyTutorial('combat_action');
         this.refreshCombatView();
       }
     }

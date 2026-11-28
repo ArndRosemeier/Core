@@ -410,6 +410,30 @@ export interface VictoryState {
   summary: string;
 }
 
+export type TutorialStepId =
+  | 'survey_map'
+  | 'plot_fleet'
+  | 'enter_ark'
+  | 'weld_module'
+  | 'mines_or_drydock'
+  | 'pick_tech'
+  | 'ask_ai'
+  | 'advance_or_skirmish'
+  | 'master_combat';
+
+export interface TutorialState {
+  active: boolean;
+  completed: boolean;
+  stepIndex: number;
+  homeSystemId: string;
+  targetSystemId: string;
+  skirmishSystemId: string;
+  enemyFactionId: FactionId;
+  completedSteps: TutorialStepId[];
+  combatActionTaken?: boolean;
+  askedAiInCombat?: boolean;
+}
+
 export interface GameState {
   version: number;
   seed: number;
@@ -428,4 +452,5 @@ export interface GameState {
   log: GameLogEntry[];
   victory: VictoryState | null;
   demoMode?: boolean;
+  tutorial?: TutorialState;
 }

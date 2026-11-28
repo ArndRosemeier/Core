@@ -3,8 +3,10 @@ import { FACTIONS } from '../game/data/factions.ts';
 import { ARK_MODULES, ARK_MODULE_LIST } from '../game/data/modules.ts';
 import { SHIP_CLASSES, SHIP_CLASS_LIST } from '../game/data/ships.ts';
 import { TECH_MAP } from '../game/data/techTree.ts';
+import type { AiSuggestion } from '../game/engine/advisor.ts';
 import { canPlaceModuleAt, computeArkStats, getModuleAt } from '../game/engine/arkGrid.ts';
 import { hasSavedGame } from '../game/engine/saveLoad.ts';
+import { getCurrentTutorialStep, TUTORIAL_STEPS } from '../game/engine/tutorial.ts';
 import type {
   GameState,
   MineDoctrine,
@@ -22,6 +24,7 @@ export interface DemoUiState {
 
 export interface HudCallbacks {
   onNewCampaign: () => void;
+  onStartTutorial: () => void;
   onContinueCampaign: () => void;
   onWatchAiDemo: () => void;
   onQuickSkirmish: () => void;
@@ -34,6 +37,14 @@ export interface HudCallbacks {
   onEndTurn: () => void;
   onSaveGame: () => void;
   onReturnToTitle: () => void;
+  onToggleAdvisor: () => void;
+  onExecuteAdvisor: () => void;
+  onRefreshAdvisor: () => void;
+  onCloseAdvisor: () => void;
+  onTutorialSkip: () => void;
+  onTutorialFocus: () => void;
+  onTutorialExit: () => void;
+  onTutorialLaunchSkirmish: () => void;
   onDemoTogglePause: () => void;
   onDemoCycleSpeed: () => void;
   onDemoToggleWatchBattles: () => void;
@@ -112,6 +123,10 @@ export function renderTitleHud(container: HTMLElement, isMuted: boolean, cb: Hud
             <span>NEW CAMPAIGN</span>
             <span class="mono" style="font-size:11px;letter-spacing:0.12em;">LAUNCH</span>
           </button>
+          <button class="btn btn-tutorial" id="btn-title-tutorial">
+            <span>TUTORIAL</span>
+            <span class="mono" style="font-size:11px;letter-spacing:0.12em;">GUIDED</span>
+          </button>
           ${
             canContinue
               ? `<button class="btn btn-cyan" id="btn-title-continue">
@@ -142,6 +157,7 @@ export function renderTitleHud(container: HTMLElement, isMuted: boolean, cb: Hud
   `;
 
   (container.querySelector('#btn-title-new') as HTMLButtonElement).onclick = cb.onNewCampaign;
+  (container.querySelector('#btn-title-tutorial') as HTMLButtonElement).onclick = cb.onStartTutorial;
   const cont = container.querySelector('#btn-title-continue') as HTMLButtonElement | null;
   if (cont) cont.onclick = cb.onContinueCampaign;
   (container.querySelector('#btn-title-demo') as HTMLButtonElement).onclick = cb.onWatchAiDemo;
@@ -151,7 +167,7 @@ export function renderTitleHud(container: HTMLElement, isMuted: boolean, cb: Hud
   (container.querySelector('#btn-title-mute') as HTMLButtonElement).onclick = cb.onToggleMute;
 }
 
-function buildTopBarHtml(state: GameState, view: ViewMode, isMuted: boolean): string {
+function buildTopBarHtml(state: GameState, view: ViewMode, isMuted: boolean, advisorOpen: boolean): string {
   const playerId = state.settings.playerFaction;
   const fDef = FACTIONS[playerId];
   const fState = state.factions[playerId];
@@ -208,14 +224,105 @@ function buildTopBarHtml(state: GameState, view: ViewMode, isMuted: boolean): st
       </nav>
 
       <div class="topbar-right">
-        <span class="turn-chip">TURN ${state.turn}</span>
+        <span class="turn-chip">T${state.turn}</span>
+        <button class="btn btn-sm btn-ask-ai ${advisorOpen ? 'active' : ''}" id="btn-ask-ai" title="Consult Live Tactical & Strategic Advisor">✦ ASK AI</button>
         <button class="btn btn-sm" id="btn-mute" title="Toggle Audio">${isMuted ? 'MUTE' : 'SFX'}</button>
         <button class="btn btn-sm" id="btn-save" title="Save Campaign">SAVE</button>
         <button class="btn btn-sm" id="btn-menu" title="Title Screen">MENU</button>
-        <button class="btn btn-primary" id="btn-end-turn">END TURN</button>
+        <button class="btn btn-primary btn-sm" id="btn-end-turn" style="padding:6px 12px;">END TURN</button>
       </div>
     </header>
   `;
+}
+
+function buildTutorialBannerHtml(state: GameState, isCombat: boolean): string {
+  const step = getCurrentTutorialStep(state);
+  if (!step || !state.tutorial) return '';
+  const total = TUTORIAL_STEPS.length;
+  const dots = TUTORIAL_STEPS.map((s, idx) => {
+    const cls = idx < state.tutorial!.stepIndex ? 'done' : idx === state.tutorial!.stepIndex ? 'current' : '';
+    return `<span class="tutorial-dot ${cls}" title="${s.stepNumber}. ${s.title}"></span>`;
+  }).join('');
+
+  return `
+    <section class="panel tutorial-banner ${isCombat ? 'combat-pos' : ''}" id="tutorial-mentor-banner">
+      <div class="tutorial-banner-head">
+        <div style="display:flex;align-items:center;gap:7px;">
+          <span class="tutorial-step-chip">TUTORIAL ${step.stepNumber}/${total} · ${step.badge}</span>
+        </div>
+        <div class="tutorial-progress-dots">${dots}</div>
+      </div>
+      <h3 class="tutorial-title">${step.title}</h3>
+      <p class="tutorial-body">${step.instruction}</p>
+      <div class="tutorial-tip">${step.tip}</div>
+      <div class="tutorial-actions">
+        <div class="tutorial-actions-group">
+          <button class="btn btn-cyan btn-sm" id="btn-tut-focus">FOCUS</button>
+          ${
+            step.allowQuickSkirmish
+              ? `<button class="btn btn-primary btn-sm" id="btn-tut-skirmish">LAUNCH TUTORIAL SKIRMISH</button>`
+              : ''
+          }
+        </div>
+        <div class="tutorial-actions-group">
+          <button class="btn btn-sm" id="btn-tut-skip">SKIP STEP</button>
+          <button class="btn btn-sm" id="btn-tut-exit" style="opacity:0.82;">EXIT</button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function wireTutorialBanner(container: HTMLElement, cb: HudCallbacks): void {
+  const focusBtn = container.querySelector('#btn-tut-focus') as HTMLButtonElement | null;
+  if (focusBtn) focusBtn.onclick = cb.onTutorialFocus;
+  const skipBtn = container.querySelector('#btn-tut-skip') as HTMLButtonElement | null;
+  if (skipBtn) skipBtn.onclick = cb.onTutorialSkip;
+  const exitBtn = container.querySelector('#btn-tut-exit') as HTMLButtonElement | null;
+  if (exitBtn) exitBtn.onclick = cb.onTutorialExit;
+  const skirmishBtn = container.querySelector('#btn-tut-skirmish') as HTMLButtonElement | null;
+  if (skirmishBtn) skirmishBtn.onclick = cb.onTutorialLaunchSkirmish;
+}
+
+function buildAdvisorCardHtml(suggestion: AiSuggestion | null, isCombat: boolean): string {
+  if (!suggestion) return '';
+  return `
+    <section class="panel advisor-card ${isCombat ? 'combat-pos' : ''}" id="advisor-card">
+      <div class="advisor-head">
+        <div class="advisor-badge-row">
+          <span class="advisor-tag">✦ TACTICAL AI ADVISOR</span>
+          <span class="advisor-cat">${suggestion.category.toUpperCase()}</span>
+        </div>
+        <button class="advisor-close" id="btn-advisor-close" title="Close Advisor">×</button>
+      </div>
+      <h3 class="advisor-headline">${suggestion.headline}</h3>
+      <p class="advisor-summary">${suggestion.summary}</p>
+      ${
+        suggestion.alternatives.length > 0
+          ? `<ul class="advisor-alts">
+              ${suggestion.alternatives.map((a) => `<li>${a}</li>`).join('')}
+            </ul>`
+          : ''
+      }
+      <div class="advisor-footer">
+        <button class="btn btn-sm" id="btn-advisor-refresh">RE-ANALYZE</button>
+        ${
+          suggestion.actionPayload && suggestion.actionLabel
+            ? `<button class="btn btn-primary btn-sm" id="btn-advisor-execute">▶ ${suggestion.actionLabel}</button>`
+            : ''
+        }
+      </div>
+    </section>
+  `;
+}
+
+function wireAdvisorCard(container: HTMLElement, cb: HudCallbacks): void {
+  const closeBtn = container.querySelector('#btn-advisor-close') as HTMLButtonElement | null;
+  if (closeBtn) closeBtn.onclick = cb.onCloseAdvisor;
+  const refreshBtn = container.querySelector('#btn-advisor-refresh') as HTMLButtonElement | null;
+  if (refreshBtn) refreshBtn.onclick = cb.onRefreshAdvisor;
+  const execBtn = container.querySelector('#btn-advisor-execute') as HTMLButtonElement | null;
+  if (execBtn) execBtn.onclick = cb.onExecuteAdvisor;
 }
 
 function wireTopBar(container: HTMLElement, cb: HudCallbacks): void {
@@ -224,13 +331,21 @@ function wireTopBar(container: HTMLElement, cb: HudCallbacks): void {
   (container.querySelector('#tab-fleet') as HTMLButtonElement).onclick = cb.onOpenFleetDesigner;
   (container.querySelector('#tab-tech') as HTMLButtonElement).onclick = cb.onOpenTech;
   (container.querySelector('#tab-comms') as HTMLButtonElement).onclick = cb.onOpenComms;
+  const aiBtn = container.querySelector('#btn-ask-ai') as HTMLButtonElement | null;
+  if (aiBtn) aiBtn.onclick = cb.onToggleAdvisor;
   (container.querySelector('#btn-mute') as HTMLButtonElement).onclick = cb.onToggleMute;
   (container.querySelector('#btn-save') as HTMLButtonElement).onclick = cb.onSaveGame;
   (container.querySelector('#btn-menu') as HTMLButtonElement).onclick = cb.onReturnToTitle;
   (container.querySelector('#btn-end-turn') as HTMLButtonElement).onclick = cb.onEndTurn;
 }
 
-export function renderGalaxyHud(container: HTMLElement, state: GameState, isMuted: boolean, cb: HudCallbacks): void {
+export function renderGalaxyHud(
+  container: HTMLElement,
+  state: GameState,
+  isMuted: boolean,
+  advisorSuggestion: AiSuggestion | null,
+  cb: HudCallbacks
+): void {
   const playerId = state.settings.playerFaction;
   const sys = state.systems.find((s) => s.id === state.selectedSystemId) ?? state.systems[0];
   const myArks = state.arks.filter((a) => a.factionId === playerId);
@@ -253,7 +368,9 @@ export function renderGalaxyHud(container: HTMLElement, state: GameState, isMute
 
   container.innerHTML = `
     <div class="star-labels-layer" id="star-labels-layer"></div>
-    ${buildTopBarHtml(state, 'galaxy', isMuted)}
+    ${buildTopBarHtml(state, 'galaxy', isMuted, Boolean(advisorSuggestion))}
+    ${buildAdvisorCardHtml(advisorSuggestion, false)}
+    ${buildTutorialBannerHtml(state, false)}
 
     <aside class="panel side-left">
       <div class="section-title">
@@ -396,6 +513,8 @@ export function renderGalaxyHud(container: HTMLElement, state: GameState, isMute
   `;
 
   wireTopBar(container, cb);
+  wireAdvisorCard(container, cb);
+  wireTutorialBanner(container, cb);
 
   const btnMoveArk = container.querySelector('#btn-move-ark') as HTMLButtonElement | null;
   if (btnMoveArk) btnMoveArk.onclick = cb.onMoveSelectedArkToSelectedSystem;
@@ -426,6 +545,7 @@ export function renderArkBayHud(
   selectedBuildDefId: string | null,
   inspectedCell: { x: number; y: number } | null,
   isMuted: boolean,
+  advisorSuggestion: AiSuggestion | null,
   cb: HudCallbacks
 ): void {
   const playerId = state.settings.playerFaction;
@@ -448,7 +568,9 @@ export function renderArkBayHud(
   ];
 
   container.innerHTML = `
-    ${buildTopBarHtml(state, 'ark', isMuted)}
+    ${buildTopBarHtml(state, 'ark', isMuted, Boolean(advisorSuggestion))}
+    ${buildAdvisorCardHtml(advisorSuggestion, false)}
+    ${buildTutorialBannerHtml(state, false)}
 
     <aside class="panel ark-bay-left">
       <div class="section-title">
@@ -603,6 +725,8 @@ export function renderArkBayHud(
   `;
 
   wireTopBar(container, cb);
+  wireAdvisorCard(container, cb);
+  wireTutorialBanner(container, cb);
 
   container.querySelectorAll<HTMLButtonElement>('[data-pick-ark]').forEach((b) => {
     b.onclick = () => cb.onSelectArk(b.dataset.pickArk!);
@@ -629,7 +753,13 @@ export function renderArkBayHud(
   if (dem && inspectedMod) dem.onclick = () => cb.onDemolishModule(inspectedMod.uid);
 }
 
-export function renderCombatHud(container: HTMLElement, state: GameState, isMuted: boolean, cb: HudCallbacks): void {
+export function renderCombatHud(
+  container: HTMLElement,
+  state: GameState,
+  isMuted: boolean,
+  advisorSuggestion: AiSuggestion | null,
+  cb: HudCallbacks
+): void {
   const combat = state.activeCombat;
   if (!combat) return;
   const playerId = state.settings.playerFaction;
@@ -638,16 +768,21 @@ export function renderCombatHud(container: HTMLElement, state: GameState, isMute
 
   container.innerHTML = `
     <div class="star-labels-layer" id="combat-badges-layer"></div>
+    ${buildAdvisorCardHtml(advisorSuggestion, true)}
+    ${buildTutorialBannerHtml(state, true)}
 
     <div class="panel combat-top">
       <div>
-        <div class="mono text-amber" style="font-size:11px;letter-spacing:0.14em;">TACTICAL ENGAGEMENT · ROUND ${combat.round}</div>
-        <strong style="font-family:var(--font-display);font-size:18px;letter-spacing:0.1em;">${combat.systemName.toUpperCase()}</strong>
+        <div class="mono text-amber" style="font-size:10.5px;letter-spacing:0.12em;">ENGAGEMENT · ROUND ${combat.round}</div>
+        <strong style="font-family:var(--font-display);font-size:16px;letter-spacing:0.1em;">${combat.systemName.toUpperCase()}</strong>
       </div>
-      <div class="mono text-cyan" style="font-size:12px;">
-        CLICK CYAN HEX TO MOVE · CLICK ENEMY IN RANGE TO FIRE
+      <div class="mono text-cyan" style="font-size:11px;">
+        CYAN HEX: MOVE · ENEMY: FIRE
       </div>
-      <button class="btn btn-sm" id="btn-cbt-mute">${isMuted ? 'MUTED' : 'AUDIO'}</button>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button class="btn btn-sm btn-ask-ai ${advisorSuggestion ? 'active' : ''}" id="btn-cbt-ask-ai" title="Consult Live Combat Tactical Advisor">✦ ASK AI</button>
+        <button class="btn btn-sm" id="btn-cbt-mute">${isMuted ? 'MUTED' : 'AUDIO'}</button>
+      </div>
     </div>
 
     <div class="panel combat-bottom-left">
@@ -709,6 +844,10 @@ export function renderCombatHud(container: HTMLElement, state: GameState, isMute
     </div>
   `;
 
+  wireAdvisorCard(container, cb);
+  wireTutorialBanner(container, cb);
+
+  (container.querySelector('#btn-cbt-ask-ai') as HTMLButtonElement).onclick = cb.onToggleAdvisor;
   (container.querySelector('#btn-cbt-mute') as HTMLButtonElement).onclick = cb.onToggleMute;
   (container.querySelector('#btn-cbt-end-round') as HTMLButtonElement).onclick = cb.onCombatEndRound;
   (container.querySelector('#btn-cbt-auto') as HTMLButtonElement).onclick = cb.onCombatAutoResolve;
